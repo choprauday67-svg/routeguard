@@ -101,16 +101,13 @@ class Policy(_Strict):
 
 
 def find_unruled_routes(routes: list[Route], policy: Policy) -> list[Route]:
-    """Return the routes that have no rule, or whose rule is still TODO, in the order given.
-
-    [UDAY WRITES] Useful pieces:
-      route.key       "GET /orders/{order_id}", the same text the policy uses
-      policy.rules    a dictionary from that text to a Rule
-      rule.is_todo    True while the rule is still `allow: TODO`
-
-    Tests: tests/test_unruled.py
-    """
-    raise NotImplementedError("find_unruled_routes is not written yet")
+    """Return the routes that have no rule, or whose rule is still TODO, in the order given."""
+    unruled = []
+    for route in routes:
+        rule = policy.rules.get(route.key)
+        if rule is None or rule.is_todo:
+            unruled.append(route)
+    return unruled
 
 
 def find_policy_problems(routes: list[Route], policy: Policy) -> list[str]:
