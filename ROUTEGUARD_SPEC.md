@@ -42,7 +42,7 @@ Web dashboard, browser extension, AI features, other frameworks, GraphQL, SSRF, 
 6. Never point the tool at a live site or production database. Never print or commit secrets.
 7. Never add a login bypass to a target app.
 8. If this spec conflicts with what the code actually does, stop and say so. Do not work around it silently.
-9. Keep dependencies to: `httpx`, `pyyaml`, `pydantic`, `typer`, `rich`, `sqlalchemy`, `asgi-lifespan`. Development: `pytest`, `ruff`, `fastapi` (for the demo app and the tests). At run time RouteGuard uses the FastAPI already installed with the target app and never installs or upgrades it. The extension uses TypeScript and the VS Code API only. Ask before adding more.
+9. Keep dependencies to: `httpx`, `pyyaml`, `pydantic`, `typer`, `rich`, `sqlalchemy`, `asgi-lifespan`. Development: `pytest`, `ruff`, `fastapi` and `PyJWT` (for the demo app and the tests). At run time RouteGuard uses the FastAPI already installed with the target app and never installs or upgrades it. The extension uses TypeScript and the VS Code API only. Ask before adding more.
 10. Small commits, one idea each.
 
 ## 3. Architecture
@@ -101,7 +101,7 @@ routeguard/
     runner.py         # send requests in-process
     oracle.py         # decide PASS / FINDING / INCONCLUSIVE
     dbstate.py        # fingerprint the test database
-    safety.py         # refuse unsafe targets, block outside network calls
+    safety.py         # check the database, import the app safely, block outside network calls
     mutate.py         # remove one check at a time
     pytest_plugin.py  # apply one removal inside an existing test suite
     score.py          # the Access Score
@@ -176,6 +176,21 @@ mutate:
       deny_status: [403]         # statuses this guard raises to refuse; default [403]
 ```
 
+Create the first draft with `routeguard init`. It needs two things that would otherwise come from the policy file:
+
+```
+routeguard init myapp.main:app --app-env DATABASE_URL
+```
+
+| Argument | Meaning |
+|---|---|
+| `myapp.main:app` | where the FastAPI app is |
+| `--app-env NAME` | a variable the app reads its database URL from; required, and may be repeated |
+| `--url-env NAME` | the variable holding the test database URL; default `ROUTEGUARD_DB_URL` |
+| `--config FILE` | the file to write; default `routeguard.yaml`. An existing file is never overwritten |
+
+`init` checks the test URL and sets the variables before importing the app, exactly as `scan` does (section 7). It writes `allow: TODO` for every route and never guesses a rule. `TODO` counts as having no rule.
+
 Meaning of `allow`:
 
 - `any`: this role may use the route on any object.
@@ -185,6 +200,11 @@ Meaning of `allow`:
 `deny_status` exists because not every guard refuses with 403. An ownership guard may raise 404 so that IDs can't be probed; it needs `deny_status: [404]`. Never list 401 for a guard that only checks login: removing it leaves no user to hand back.
 
 A route with no rule is an error. That is deliberate: a new route cannot be forgotten.
+
+- `HEAD` needs no rule of its own when the same route also answers `GET`.
+- FastAPI's own `/docs`, `/redoc` and `/openapi.json` need rules too, because they reveal the API.
+- WebSockets (`WEBSOCKET /path`), mounted apps (`MOUNT /path`) and routes that accept every method (`ANY /path`) can't be tested in version 1. They are still listed and need a `skip` reason.
+- A rule for a route that doesn't exist is an error, since it is probably a typo.
 
 ### `routeguard_hooks.py`
 
@@ -543,13 +563,15 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 
 - Build `demo/`: users, orders and expenses on SQLite with admin, accountant and buyer roles. Add switches that turn on specific bugs.
 - Build `discovery.py`, `policy.py` and `routeguard init`, which writes a draft policy listing every route with `allow: TODO`.
+- Build the first part of `safety.py`: check the database URL, set `app_env`, then import the app. It belongs here because `init` already imports the app.
+- Build the policy check in `routeguard scan`. Until Phase 2 it exits with code 2 even for a complete policy and says that no access tests ran.
 - **[UDAY WRITES]** `find_unruled_routes(routes, policy)`
 - **Done when:** adding a route to the demo without a rule makes the tool exit with code 2 and name that route. Discovery is tested with nested routers on all three FastAPI versions from section 8.
 - **Be able to explain:** how FastAPI dependencies work; why the policy isn't generated from the code.
 
 ### Phase 2: Users, runner and role checks (week 2)
 
-- Build hooks, login handling, `planner.py`, `runner.py`, `oracle.py`, `safety.py` and the terminal report.
+- Build hooks, login handling, `planner.py`, `runner.py`, `oracle.py`, the rest of `safety.py` (check the database the app really uses, block outside connections) and the terminal report.
 - Run startup and shutdown with `asgi-lifespan`. Use `ASGITransport(app, raise_app_exceptions=False)` so a crash becomes a 500 rather than stopping the scan.
 - **[UDAY WRITES]** `classify(response)` and `decide(expected, response_class, db_changed, control_ok)`
 - **Done when:** the fixed demo passes, the "missing admin check" bug is found, an expired login gives INCONCLUSIVE, and a non-test database is refused.
