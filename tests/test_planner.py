@@ -9,7 +9,7 @@ NOTE = Route("GET", "/orders/{order_id}/items/{item_id}/notes/{note_id}")
 
 
 def summary(plan):
-    return [(case.user and case.user.name, case.expected.value, case.owner.name) for case in plan.cases]
+    return [(case.user and case.user.name, case.expected.value, case.owner.name) for case in plan]
 
 
 def test_every_role_is_tried_once_and_allowed_cases_come_first():
@@ -32,13 +32,13 @@ def test_an_owner_is_tried_on_their_own_and_on_someone_elses_object():
         ("clerk", "deny", "buyer_a"),
         (None, "deny", "buyer_a"),
     ]
-    assert plan.cases[2].who == "buyer, someone else's order"
+    assert plan[2].who == "buyer, someone else's order"
 
 
 def test_each_later_part_of_a_path_is_swapped_but_never_the_first():
     rule = {"resource": "note", "allow": {"buyer": "own"}}
     plan = make_plan([NOTE], make_policy({NOTE.key: rule}))
-    mixed = [case for case in plan.cases if case.swap]
+    mixed = [case for case in plan if case.swap]
     assert [(c.swap, c.owner.name, c.swap_owner.name, c.expected.value) for c in mixed] == [
         ("item_id", "buyer_a", "buyer_b", "deny"),
         ("note_id", "buyer_a", "buyer_b", "deny"),
@@ -61,7 +61,7 @@ def test_two_owning_roles_each_get_their_own_cases():
 def test_a_list_is_asked_for_by_both_owners():
     rule = {"list_of": "order", "allow": {"admin": "any", "buyer": "own"}}
     plan = make_plan([ORDERS], make_policy({ORDERS.key: rule}))
-    allowed = [case.user.name for case in plan.cases if case.expected == "allow"]
+    allowed = [case.user.name for case in plan if case.expected == "allow"]
     assert allowed == ["admin", "buyer_a", "buyer_b"]
 
 
@@ -70,9 +70,17 @@ def test_a_public_route_is_tried_logged_out_and_a_skipped_one_is_not_tried():
     policy = make_policy({"GET /health": {"public": True}, "POST /hook": {"skip": "Signed"}})
     plan = make_plan(routes, policy)
     assert summary(plan) == [(None, "allow", "admin")]
-    assert plan.not_tested == []
 
 
-def test_database_changes_are_listed_as_not_tested():
-    plan = make_plan([ORDERS], make_policy({ORDERS.key: {"allow": {"clerk": "any"}}}))
-    assert plan.not_tested == [("all routes", "whether refused requests changed the database")]
+def test_only_someone_elses_object_has_a_rightful_owner():
+    rule = {"resource": "note", "allow": {"admin": "any", "buyer": "own"}}
+    plan = make_plan([NOTE], make_policy({NOTE.key: rule}))
+    assert [case.rightful_owner and case.rightful_owner.name for case in plan] == [
+        None,  # admin
+        None,  # buyer, own note
+        "buyer_b",
+        "buyer_b",  # one mixed path for each later parameter
+        "buyer_b",
+        None,  # clerk
+        None,  # logged out
+    ]

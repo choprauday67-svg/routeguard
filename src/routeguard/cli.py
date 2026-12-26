@@ -11,6 +11,7 @@ from typing import Annotated, Any
 
 import typer
 
+from routeguard.dbstate import Database
 from routeguard.discovery import discover_routes
 from routeguard.errors import RouteGuardError
 from routeguard.hooks import load_hooks
@@ -77,7 +78,7 @@ def init(
 def scan(config: ConfigOption = Path("routeguard.yaml")) -> None:
     """Try every route as every kind of user and compare the results with the policy."""
     policy = load_policy(config)
-    use_test_database(policy.database.url_env, policy.database.app_env)
+    test_url = use_test_database(policy.database.url_env, policy.database.app_env)
     with no_outside_network() as blocked_hosts:
         target = import_app(policy.app)
         routes = discover_routes(target)
@@ -95,16 +96,18 @@ def scan(config: ConfigOption = Path("routeguard.yaml")) -> None:
             raise typer.Exit(2)
 
         hooks = load_hooks(Path(policy.hooks), policy)
-        check_app_database(hooks.database_url())
-        plan = make_plan(routes, policy)
-        results, not_applicable = asyncio.run(run_cases(target, hooks, policy, plan.cases))
+        app_url = str(hooks.database_url())
+        check_app_database(app_url, test_url)
+        ignored = policy.database.ignore_tables
+        database = Database(test_url, app_url, ignored)
+        cases = make_plan(routes, policy)
+        results, not_applicable = asyncio.run(run_cases(target, hooks, policy, database, cases))
 
     skipped = [(route, policy.rules[route.key].skip) for route in routes if policy.rules[route.key].skip]
     if skipped:
         typer.echo(routes_text(f"Skipped: {len(skipped)}", skipped))
-    ignored = policy.database.ignore_tables
-    typer.echo(results_text(results, not_applicable, plan.not_tested, blocked_hosts, ignored))
-    raise typer.Exit(exit_code(results, plan.not_tested))
+    typer.echo(results_text(results, not_applicable, blocked_hosts, ignored))
+    raise typer.Exit(exit_code(results))
 
 
 if __name__ == "__main__":

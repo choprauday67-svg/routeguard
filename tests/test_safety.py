@@ -114,9 +114,9 @@ def test_something_that_is_not_an_app_is_refused(module):
 
 
 def test_the_apps_own_database_is_checked_too():
-    check_app_database("sqlite:///shop_test.db")
+    check_app_database("sqlite:///shop_test.db", "sqlite:///shop_test.db")
     with pytest.raises(RouteGuardError) as error:
-        check_app_database("postgresql://user:s3cret@db.example.com/test")
+        check_app_database("postgresql://user:s3cret@db.example.com/test", "sqlite:///shop_test.db")
     assert "s3cret" not in str(error.value)
 
 
@@ -161,3 +161,29 @@ def test_this_computer_stays_reachable_and_the_block_is_removed():
         asyncio.run(talk())
     assert blocked == []
     assert (socket.socket.connect, socket.socket.sendto) == before
+
+
+@pytest.mark.parametrize(
+    ("app", "test"),
+    [
+        ("sqlite:///shop_test.db", "sqlite+aiosqlite:///./shop_test.db"),
+        ("postgresql+asyncpg://me:***@127.0.0.1:5432/shop_test", "postgresql://me:pw@localhost/shop_test"),
+    ],
+)
+def test_the_same_database_may_be_written_in_different_ways(app, test):
+    check_app_database(app, test)
+
+
+@pytest.mark.parametrize(
+    ("app", "test"),
+    [
+        ("sqlite:///other_test.db", "sqlite:///shop_test.db"),
+        ("sqlite:///shop_test.db", "postgresql://me:s3cret@localhost/shop_test"),
+        ("postgresql://me:s3cret@localhost/other_test", "postgresql://me:s3cret@localhost/shop_test"),
+        ("postgresql://me:s3cret@localhost:5433/shop_test", "postgresql://me:s3cret@localhost/shop_test"),
+    ],
+)
+def test_a_different_database_is_refused(app, test):
+    with pytest.raises(RouteGuardError, match="different database") as error:
+        check_app_database(app, test)
+    assert "s3cret" not in str(error.value)

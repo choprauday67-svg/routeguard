@@ -24,6 +24,7 @@ from sqlalchemy.exc import ArgumentError
 from routeguard.errors import RouteGuardError
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+USUAL_PORTS = {"postgresql": 5432, "mysql": 3306, "mariadb": 3306}
 
 # URL options can redirect a connection (`?host=...`), so only known harmless ones are accepted.
 HARMLESS_OPTIONS = {
@@ -55,8 +56,8 @@ def unsafe_reason(url: str) -> str | None:
     return None
 
 
-def use_test_database(url_env: str, app_env: list[str]) -> None:
-    """Check the test database URL and put it where the app will look for it."""
+def use_test_database(url_env: str, app_env: list[str]) -> str:
+    """Check the test database URL, put it where the app will look for it, and return it."""
     url = os.environ.get(url_env, "").strip()
     if not url:
         raise RouteGuardError(f"{url_env} is not set. Set it to the URL of a local test database.")
@@ -64,14 +65,29 @@ def use_test_database(url_env: str, app_env: list[str]) -> None:
         raise RouteGuardError(f"Refusing to start: {url_env} is not safe to use, because {reason}.")
     for name in app_env:
         os.environ[name] = url
+    return url
 
 
-def check_app_database(url: object) -> None:
+def check_app_database(url: object, test_url: str) -> None:
     """Check the database the app says it is really using, which need not be the one it was given."""
     if reason := unsafe_reason(str(url)):
         raise RouteGuardError(
             f"Refusing to start: the app's own database is not safe to use, because {reason}."
         )
+    if _place(str(url)) != _place(test_url):
+        raise RouteGuardError(
+            "Refusing to start: the app uses a different database than the test database it was given, "
+            "so changes would go unnoticed. Check app_env and the database_url hook."
+        )
+
+
+def _place(url: str) -> tuple[Any, ...]:
+    """What makes two URLs lead to the same database. The driver, user and password don't matter."""
+    parsed = make_url(url)
+    backend = parsed.get_backend_name()
+    if backend == "sqlite":
+        return backend, os.path.normcase(Path(parsed.database).resolve())
+    return backend, parsed.port or USUAL_PORTS.get(backend), parsed.database  # the host is this computer
 
 
 class OutsideConnection(OSError):
