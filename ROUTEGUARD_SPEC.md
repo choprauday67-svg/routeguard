@@ -342,11 +342,11 @@ If `app_env` is missing or empty, refuse to start. Never read, print or copy the
 
 The app's own suite chooses its own database, often in-memory SQLite, and may set a deliberately unreachable URL so that nothing real can be touched. Checking the configured URL would wrongly refuse such a suite, so check the real connections instead:
 
-- Before pytest starts, set every `app_env` variable to the test URL, or to an unreachable placeholder if there is none. The suite may override it.
+- Before pytest starts, set every `app_env` variable to the test URL. The suite may override it.
 - Listen for SQLAlchemy's `do_connect` event on the `Engine` class, which fires before each new connection. Allow in-memory SQLite, a local SQLite file, or a server that meets rules 1 and 2. Refuse anything else before it connects, and stop the run.
 - Print the databases that were used in the report.
 
-Limit: a driver used without SQLAlchemy, such as a separate `psycopg` pool, is not seen by this event. The environment variables set in the first step are the protection there.
+Limit: a driver used without SQLAlchemy, such as a separate `psycopg` pool, or an engine made with its own `creator` function, is not seen by this event. The environment variables set in the first step are the protection there.
 
 While running, block outgoing Python socket connections to anything except the local machine, so a test can't send a Gmail message or call Gemini. Block both `socket.connect` and the Windows event loop's own `sock_connect`: async connections on Windows never reach the first one. The block starts before the app is imported, and the report lists what was blocked. Database drivers written in C bypass this block, which is why the database checks above exist separately. External services should also be stubbed in the hook file.
 
@@ -366,7 +366,19 @@ For each configured guard on each route:
 ### Two modes
 
 - `routeguard mutate`: uses RouteGuard's own policy cases.
-- `routeguard mutate --tests "pytest tests/"`: runs the app's **existing** suite once per removed check, using the pytest plugin. pytest also runs `unittest` tests. This is the most interesting result.
+- `routeguard mutate --tests "pytest tests/"`: runs the app's **existing** suite, using the pytest plugin. pytest also runs `unittest` tests. This is the most interesting result.
+
+Both scan first, so that the two halves of the score come from the same moment. Both therefore need the test database.
+
+### Watching before removing
+
+The suite runs once with every check in place, while the plugin notes which checks refuse someone. If a test fails here, stop. Then the whole suite runs again, in a new process, for each check that refused someone. A check that never refused anyone is MISSED without another run: removing it can't change any test.
+
+Stop with an error, and don't report MISSED, if the suite never sends a request to an app in its own process, or if it runs in parallel with `pytest-xdist`.
+
+### Naming the checks
+
+`call` names a function that is used as a dependency, a function that makes them (`myapp.auth:require_role` covers every `require_role(...)`), or a class whose objects are used as dependencies. One removal is one check on one route. A name that matches nothing on any route is an error. So is a check that uses `yield`: the wrapper can't see it refuse.
 
 ### Finding the app inside a test suite
 
@@ -391,8 +403,8 @@ The real `FastAPI.__call__` and all original overrides are restored in a `finall
 
 Decide in this order, for one removed check:
 
-1. The suite failed before any removal, the app crashed, or the override was lost: **ERROR**.
-2. A test that passed before now fails: **CAUGHT**.
+1. The run could not be judged, or a request that was let through ended with a 5xx: **ERROR**. A crash doesn't show whether a test would notice the missing check.
+2. A test that passed before now fails: **CAUGHT**, but only if the wrapper swallowed a denial. Otherwise something else made the test fail: **ERROR**.
 3. The wrapper never swallowed a denial: **MISSED**, "no test sends a forbidden user here".
 4. It did, and every such request still ended with 401, 403 or one of the guard's `deny_status` values: **MASKED**.
 5. Otherwise, at least one forbidden request got past the check and no test noticed: **MISSED**, "a test sends a forbidden user but doesn't check the result".
@@ -474,7 +486,7 @@ It is a result with a definition, not a grade invented from weights.
 
 ### The unit: a permission boundary
 
-One boundary is one thing one kind of user must not do. Examples: "a buyer deletes an expense", "Buyer A opens Buyer B's order", "a logged-out visitor lists orders". The planner creates them from the policy. Two test users with the same role and relationship count once.
+One boundary is one thing one kind of user must not do. Examples: "a buyer deletes an expense", "Buyer A opens Buyer B's order", "a logged-out visitor lists orders". The planner creates them from the policy. Two test users with the same role and relationship count once. An `own` role on a `list_of` route is one boundary too: seeing other people's objects in the list. Both owners' cases must pass.
 
 ### The two parts
 
@@ -493,8 +505,8 @@ Why the lower one: protection is only as good as its weaker half, and an average
 |---|---|
 | Any high-severity finding | `NOT SAFE: 2 open holes` |
 | A route without a rule | `INCOMPLETE: 3 routes have no rule` |
-| `mutate --tests` not run, or nothing countable | `PARTIAL: 94% verified, test strength unknown` |
 | No boundaries in the policy | `NO SCORE: nothing to check` |
+| `mutate --tests` not run, or nothing countable | `PARTIAL: 94% verified, test strength unknown` |
 
 **Low-severity findings** (an allowed user is blocked) never withhold the score or change it directly, because over-restriction is not a hole. They are always displayed beside the score and still give exit code 1. They can lower Verified indirectly: if the blocked user was the only allowed case for that route, its denied cases have no control and become INCONCLUSIVE.
 
@@ -576,7 +588,7 @@ A thin TypeScript display for `report.json`. It holds no security logic and calc
 }
 ```
 
-`state` is one of `scored`, `not_safe`, `incomplete`, `partial`, `no_score`. `score` is `null` unless the state is `scored`. Never put tokens, request bodies or database contents in this file, and add `.routeguard/` to `.gitignore`.
+`state` is one of `scored`, `not_safe`, `incomplete`, `partial`, `no_score`. `score` is `null` unless the state is `scored`. `scan` writes the file too, with the state `partial`. Each command deletes the old file first, so that a crash can't leave an outdated result behind. Never put tokens, request bodies or database contents in this file, and add `.routeguard/` to `.gitignore`.
 
 File and line come from the route's endpoint function through Python's `inspect` module, after `inspect.unwrap`.
 
@@ -633,6 +645,8 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 - Build `mutate.py`, then `pytest_plugin.py` and `--tests`.
 - Build `score.py` and the versioned `report.json`.
 - **[UDAY WRITES]** `access_score(...)` and the CAUGHT/MISSED/MASKED decision.
+- The demo gets one route with two checks and a small test suite of its own.
+- Exit codes of `mutate`: `1` for a finding or a MISSED removal; otherwise `2` for an ERROR, an inconclusive case, or `--tests` without a score; otherwise `0`. MASKED removals are only listed.
 - **Done when:** on the demo, one check with a good test is CAUGHT, one with only an admin test is MISSED, one with two checks is MASKED, and overrides are restored even after a crash. A guard that raises a custom exception, a guard that refuses with 404, and an app built by `create_app()` inside a test are all covered. Tested on all three FastAPI versions. All score rules in section 9 have a passing test.
 - **Be able to explain:** mutation testing; closures; why the wrapper must copy the signature; why the score takes the lower number instead of an average.
 
