@@ -1,0 +1,70 @@
+# Who may do what in the demo shop. Written from how the shop should work, not from its code.
+# Run from the repository root:  routeguard scan --config demo/routeguard.yaml
+
+app: "demo.main:app"
+hooks: "demo/routeguard_hooks.py"    # written in Phase 2
+auth_probe: "GET /auth/me"
+
+users:
+  admin: { role: admin }
+  accountant: { role: accountant }
+  buyer_a: { role: buyer }
+  buyer_b: { role: buyer }
+
+rules:
+  "GET /health":
+    public: true
+
+  "POST /auth/login":
+    public: true
+    body: login
+
+  "GET /auth/me":
+    allow: { admin: any, accountant: any, buyer: any }
+
+  "POST /webhooks/payment":
+    skip: "Signed webhook, not role based"
+
+  "GET /orders":
+    list_of: order
+    allow: { admin: any, accountant: any, buyer: own }
+
+  "POST /orders":
+    body: new_order
+    allow: { buyer: any }
+
+  "GET /orders/{order_id}":
+    resource: order
+    allow: { admin: any, accountant: any, buyer: own }
+
+  "PATCH /orders/{order_id}":
+    resource: order
+    body: order_change
+    allow: { admin: any, buyer: own }
+
+  "GET /orders/{order_id}/items/{item_id}":
+    resource: order_item
+    allow: { admin: any, accountant: any, buyer: own }
+
+  "GET /expenses":
+    allow: { admin: any, accountant: any }
+
+  "POST /expenses":
+    body: new_expense
+    allow: { admin: any, accountant: any }
+
+  "DELETE /expenses/{expense_id}":
+    resource: expense
+    allow: { admin: any }
+
+database:
+  url_env: ROUTEGUARD_DB_URL
+  app_env: [DEMO_DB_URL]
+  ignore_tables: []
+
+mutate:
+  guards:
+    - call: "demo.auth:require_admin"
+      returns: user
+    - call: "demo.auth:require_staff"
+      returns: user
