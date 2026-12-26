@@ -53,6 +53,10 @@ rules:
     body: new_expense
     allow: { admin: any, accountant: any }
 
+  "GET /expenses/{expense_id}":
+    resource: expense
+    allow: { admin: any, accountant: any }
+
   "DELETE /expenses/{expense_id}":
     resource: expense
     allow: { admin: any }
@@ -64,7 +68,5 @@ database:
 
 mutate:
   guards:
-    - call: "demo.auth:require_admin"
-      returns: user
-    - call: "demo.auth:require_staff"
+    - call: "demo.auth:require_role" # covers every check that require_role(...) made
       returns: user

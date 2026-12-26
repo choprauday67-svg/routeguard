@@ -77,6 +77,13 @@ def find_order(session: Session, order_id: int) -> Order:
     return order
 
 
+def find_expense(session: Session, expense_id: int) -> Expense:
+    expense = session.get(Expense, expense_id)
+    if expense is None:
+        raise HTTPException(404, "No such expense")
+    return expense
+
+
 def check_owner(order: Order, user: User) -> None:
     """Buyers may only touch their own orders. Other roles were already checked by the route."""
     if user.role == "buyer" and order.owner_id != user.id:
@@ -185,12 +192,15 @@ def expense_routes(bugs: Collection[Bug]) -> APIRouter:
         session.commit()
         return expense_json(expense)
 
+    @router.get("/{expense_id}", dependencies=[Depends(require_staff)])
+    def get_expense(expense_id: int, session: DB, user: LoggedIn) -> dict[str, Any]:
+        if user.role not in ("admin", "accountant"):  # a second check, in case the first is ever lost
+            raise HTTPException(403, "Your role may not do this")
+        return expense_json(find_expense(session, expense_id))
+
     @router.delete("/{expense_id}", status_code=204, dependencies=[Depends(delete_guard)])
     def delete_expense(expense_id: int, session: DB) -> None:
-        expense = session.get(Expense, expense_id)
-        if expense is None:
-            raise HTTPException(404, "No such expense")
-        session.delete(expense)
+        session.delete(find_expense(session, expense_id))
         session.commit()
 
     return router
