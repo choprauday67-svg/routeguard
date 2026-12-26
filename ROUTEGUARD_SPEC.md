@@ -656,6 +656,7 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 - Uday writes the policy from how the business **should** work, before reading the results.
 - Run `scan`, save the raw output, confirm each finding by hand, fix real problems in the ERP with a regression test, and rerun.
 - Run `mutate --tests` on the existing backend tests.
+- The policy, hooks and raw results live in `private/`, which this repository ignores because they describe a real business. It has its own local git history, where the policy is committed before the first scan. `eval/summarize.py` copies only versions and counts to `eval/results/`.
 - **Done when:** every route has a rule or a written skip reason, and all results are saved.
 
 ### Phase 7: ProcureGraph and evaluation (week 7)
