@@ -3,6 +3,7 @@
 Exit codes: 0 all passed, 1 at least one finding, 2 configuration error, missing rule or inconclusive.
 """
 
+import asyncio
 import functools
 from collections.abc import Callable
 from pathlib import Path
@@ -10,10 +11,14 @@ from typing import Annotated, Any
 
 import typer
 
-from routeguard.discovery import Route, discover_routes
+from routeguard.discovery import discover_routes
 from routeguard.errors import RouteGuardError
-from routeguard.policy import Policy, draft_policy, find_policy_problems, find_unruled_routes, load_policy
-from routeguard.safety import import_app, use_test_database
+from routeguard.hooks import load_hooks
+from routeguard.planner import make_plan
+from routeguard.policy import draft_policy, find_policy_problems, find_unruled_routes, load_policy
+from routeguard.report import exit_code, results_text, routes_text
+from routeguard.runner import run_cases
+from routeguard.safety import check_app_database, import_app, no_outside_network, use_test_database
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Access-control testing for FastAPI apps.")
 
@@ -57,7 +62,8 @@ def init(
     if config.exists():
         raise RouteGuardError(f"{config} already exists. Delete or rename it first.")
     use_test_database(url_env, app_env)
-    routes = discover_routes(import_app(target))
+    with no_outside_network():
+        routes = discover_routes(import_app(target))
     if not routes:
         raise RouteGuardError(f"{target} has no routes")
     text = draft_policy(target, url_env, app_env, routes, Path.cwd())
@@ -69,42 +75,35 @@ def init(
 @app.command()
 @_errors_exit_2
 def scan(config: ConfigOption = Path("routeguard.yaml")) -> None:
-    """Check the policy against the app. Access tests are not built yet."""
+    """Try every route as every kind of user and compare the results with the policy."""
     policy = load_policy(config)
     use_test_database(policy.database.url_env, policy.database.app_env)
-    routes = discover_routes(import_app(policy.app))
-    unruled = find_unruled_routes(routes, policy)
-    problems = find_policy_problems(routes, policy)
+    with no_outside_network() as blocked_hosts:
+        target = import_app(policy.app)
+        routes = discover_routes(target)
 
-    _show_skipped(routes, policy)
-    if unruled:
-        typer.echo(f"INCOMPLETE: {_count(unruled, 'route')} without a rule")
-        for route in unruled:
-            typer.echo(f"  {route.key}" + (f"    {route.file}:{route.line}" if route.file else ""))
-    if problems:
-        typer.echo("Policy problems:")
-        for problem in problems:
-            typer.echo(f"  {problem}")
-    if not unruled and not problems:
-        typer.echo(f"The policy covers all {_count(routes, 'route')}.")
-        typer.echo("NOT TESTED: access tests are not built yet, so nothing was verified.")
-    raise typer.Exit(2)
+        unruled = find_unruled_routes(routes, policy)
+        problems = find_policy_problems(routes, policy)
+        if unruled:
+            noun = "route" if len(unruled) == 1 else "routes"
+            places = [(r, f"{r.file}:{r.line}" if r.file else "") for r in unruled]
+            typer.echo(routes_text(f"INCOMPLETE: {len(unruled)} {noun} without a rule", places))
+        if problems:
+            typer.echo("\n  ".join(["Policy problems:", *problems]))
+        if unruled or problems:
+            typer.echo("Nothing was tested.")
+            raise typer.Exit(2)
 
+        hooks = load_hooks(Path(policy.hooks), policy)
+        check_app_database(hooks.database_url())
+        plan = make_plan(routes, policy)
+        results = asyncio.run(run_cases(target, hooks, policy, plan.cases))
 
-def _show_skipped(routes: list[Route], policy: Policy) -> None:
-    skipped = [
-        (r.key, policy.rules[r.key].skip)
-        for r in routes
-        if r.key in policy.rules and policy.rules[r.key].skip
-    ]
+    skipped = [(route, policy.rules[route.key].skip) for route in routes if policy.rules[route.key].skip]
     if skipped:
-        typer.echo(f"Skipped: {_count(skipped, 'route')}")
-        for key, reason in skipped:
-            typer.echo(f"  {key}    {reason}")
-
-
-def _count(items: list[Any], noun: str) -> str:
-    return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}"
+        typer.echo(routes_text(f"Skipped: {len(skipped)}", skipped))
+    typer.echo(results_text(results, plan.not_tested, blocked_hosts, policy.database.ignore_tables))
+    raise typer.Exit(exit_code(results, plan.not_tested))
 
 
 if __name__ == "__main__":

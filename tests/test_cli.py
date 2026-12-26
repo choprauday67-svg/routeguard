@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO_POLICY = (ROOT / "demo" / "routeguard.yaml").read_text(encoding="utf-8")
+DEMO_POLICY = (
+    (ROOT / "demo" / "routeguard.yaml")
+    .read_text(encoding="utf-8")
+    .replace("demo/routeguard_hooks.py", (ROOT / "demo" / "routeguard_hooks.py").as_posix())
+)
 
 
 @pytest.fixture
@@ -49,13 +53,53 @@ def test_scan_names_a_new_route_that_has_no_rule(routeguard, tmp_path):
     assert "GET /admin/export" in result.stdout and "bigger_shop.py:4" in result.stdout
 
 
-def test_scan_of_the_whole_demo_never_claims_a_pass(routeguard, tmp_path):
+def test_the_fixed_demo_passes_but_untested_parts_keep_the_exit_code_at_2(routeguard, tmp_path):
     (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
     result = routeguard("scan")
-    assert "covers all 12 routes" in result.stdout
-    assert "NOT TESTED" in result.stdout
+    assert "38 cases: 38 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
+    assert "NOT TESTED YET: 4" in result.stdout
+    assert "Database changes: not checked yet" in result.stdout
     assert "Signed webhook" in result.stdout
     assert result.returncode == 2
+
+
+def test_the_missing_admin_check_is_found(routeguard, tmp_path):
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    result = routeguard("scan", DEMO_BUGS="missing_admin_check")
+    assert result.returncode == 1
+    assert "FINDINGS: 2" in result.stdout
+    for role in ("accountant", "buyer"):
+        assert f"HIGH  DELETE /expenses/{{expense_id}}    {role}: access allowed" in result.stdout
+
+
+def test_expired_logins_are_inconclusive_and_never_pass(routeguard, tmp_path):
+    hooks = (ROOT / "demo" / "routeguard_hooks.py").read_text(encoding="utf-8")
+    expired = hooks.replace(
+        "create_access_token(IDS[user.name])", "create_access_token(IDS[user.name], lifetime=-1)"
+    )
+    assert expired != hooks
+    (tmp_path / "expired_hooks.py").write_text(expired, encoding="utf-8")
+    policy = DEMO_POLICY.replace((ROOT / "demo" / "routeguard_hooks.py").as_posix(), "expired_hooks.py")
+    (tmp_path / "routeguard.yaml").write_text(policy, encoding="utf-8")
+    result = routeguard("scan")
+    assert result.returncode == 2
+    # Only the two public routes work without a login.
+    assert "38 cases: 2 passed, 0 findings, 36 inconclusive" in result.stdout
+    assert "the login for admin does not work on GET /auth/me" in result.stdout
+
+
+def test_scan_refuses_when_the_app_uses_another_database(routeguard, tmp_path):
+    hooks = (ROOT / "demo" / "routeguard_hooks.py").read_text(encoding="utf-8")
+    other = hooks.replace("return str(engine.url)", 'return "postgresql://user:s3cret@db.example.com/shop"')
+    reset = other.replace("def reset():", "def reset():\n    open('was_reset', 'w').close()")
+    (tmp_path / "other_hooks.py").write_text(reset, encoding="utf-8")
+    policy = DEMO_POLICY.replace((ROOT / "demo" / "routeguard_hooks.py").as_posix(), "other_hooks.py")
+    (tmp_path / "routeguard.yaml").write_text(policy, encoding="utf-8")
+    result = routeguard("scan")
+    assert result.returncode == 2
+    assert "Refusing to start: the app's own database" in result.stderr
+    assert "s3cret" not in result.stdout + result.stderr
+    assert not (tmp_path / "was_reset").exists()
 
 
 def test_a_fresh_draft_is_incomplete(routeguard):
