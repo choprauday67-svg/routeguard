@@ -54,6 +54,20 @@ def test_scan_names_a_new_route_that_has_no_rule(routeguard, tmp_path):
     assert "GET /admin/export" in result.stdout and "bigger_shop.py:4" in result.stdout
 
 
+def test_an_app_that_logs_everything_does_not_bury_the_report(routeguard, tmp_path):
+    (tmp_path / "noisy_shop.py").write_text(
+        "import logging\n\nfrom demo.main import app\n\nlogging.basicConfig(level=logging.INFO)\n",
+        encoding="utf-8",
+    )
+    policy = DEMO_POLICY.replace("demo.main:app", "noisy_shop:app")
+    (tmp_path / "routeguard.yaml").write_text(policy, encoding="utf-8")
+
+    result = routeguard("scan")
+
+    assert "47 passed" in result.stdout, result.stderr
+    assert "HTTP Request" not in result.stdout + result.stderr
+
+
 def test_the_fixed_demo_passes_and_exits_with_0(routeguard, tmp_path):
     (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
     result = routeguard("scan")
