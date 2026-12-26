@@ -115,6 +115,18 @@ def test_an_untestable_route_needs_a_skip_reason(tmp_path):
     assert find_policy_problems([ME, ORDER, SOCKET], load(tmp_path, data)) == []
 
 
+def test_a_route_with_parameters_needs_a_resource(tmp_path):
+    data = valid()
+    data["rules"][ORDER.key] = {"allow": {"admin": "any"}}
+    [problem] = find_policy_problems([ME, ORDER], load(tmp_path, data))
+    assert ORDER.key in problem and "resource" in problem
+
+
+def test_auth_probe_must_be_a_plain_route(tmp_path):
+    [problem] = find_policy_problems([ME, ORDER], load(tmp_path, valid() | {"auth_probe": ORDER.key}))
+    assert "without parameters" in problem
+
+
 def test_an_unknown_auth_probe_is_a_problem(tmp_path):
     policy = load(tmp_path, valid() | {"auth_probe": "GET /nope"})
     assert find_policy_problems([ME, ORDER], policy) == ["auth_probe: the app has no route GET /nope"]

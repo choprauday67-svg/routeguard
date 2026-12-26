@@ -86,6 +86,7 @@ class Policy(_Strict):
     app: ImportPath
     hooks: Text
     auth_probe: Literal["TODO"] | RouteKey
+    login_page: Annotated[str, StringConstraints(pattern=r"^/\S*$")] | None = None
     users: dict[str, User]
     rules: dict[RouteKey, Rule]
     database: Database
@@ -117,10 +118,16 @@ def find_policy_problems(routes: list[Route], policy: Policy) -> list[str]:
     for key, rule in policy.rules.items():
         if key in by_key and not by_key[key].testable and not rule.is_todo and rule.skip is None:
             problems.append(f"{key}: this kind of route can't be tested yet, so it needs a skip reason")
+        elif key in by_key and "{" in key and not (rule.is_todo or rule.skip or rule.resource):
+            problems.append(f"{key}: needs a resource, to fill in the values in its path")
     if policy.auth_probe == TODO:
         problems.append("auth_probe is still TODO")
     elif policy.auth_probe not in by_key:
         problems.append(f"auth_probe: the app has no route {policy.auth_probe}")
+    elif "{" in policy.auth_probe or not by_key[policy.auth_probe].testable:
+        problems.append(
+            f"auth_probe: {policy.auth_probe} can't be used; choose a plain route without parameters"
+        )
     if not policy.users:
         problems.append("users is empty; add at least one test user for each role")
     return problems
