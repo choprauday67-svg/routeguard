@@ -284,6 +284,8 @@ Step 3 can turn a PASS, an over-restricted finding or an INCONCLUSIVE into a dat
 
 The allowed case is called the control. When judging an allowed case, the control is a *different* allowed case on the same route.
 
+**Someone else's object needs a stronger control.** After user A is refused, user B, who owns that exact object, uses it. Only if B succeeds is A's refusal a PASS; otherwise it is INCONCLUSIVE, because the object may never have existed. B goes second on purpose: on a `DELETE` route, B going first would delete the object, and A would get a 404 for the wrong reason. For a mixed path, B uses their own complete path.
+
 ### Step 3: check for leaked data
 
 Each test object gets a random marker such as `rg_7f3a9c21d04be856`, stored in one of its text fields. RouteGuard remembers in memory who owns it. The marker doesn't contain the owner's name, because a name could be escaped in JSON or HTML and then be missed.
@@ -307,8 +309,13 @@ Every response is searched, whatever its status. If it contains the marker of an
 
 ## 6. Checking the database
 
-Before and after each denied request, fingerprint every table: read all rows, turn each into a stable string, sort, and hash. Compare the two sets and report which tables changed.
+Before and after each denied request, fingerprint every table: read all rows, turn each into a stable string, sort, and hash. Compare the two sets and report which tables changed. Logging in and creating test objects happen before the first fingerprint, so their writes don't count.
 
+- **The same database.** RouteGuard must watch the database the app uses. It compares the test URL with the one from the `database_url` hook and stops if they differ. Watching another database would make every refusal look clean.
+- **The app's own driver.** RouteGuard connects with the driver named in the app's URL, sync or async, because that one is installed. No database driver is added to its dependencies.
+- **No answer is not an excuse.** If a denied request runs out of time, the database is still compared. A change is a finding.
+- A name in `ignore_tables` that matches no table is an error. So is having no table left to check.
+- Not seen: changes outside the database, and work that finishes in a separate thread or task after the response.
 - This is suitable only for a small test database.
 - Tables that change on every request, such as audit logs, go in `ignore_tables`. Print the ignored list in the report so it can't hide anything.
 - Create fresh objects for every case that may write or delete, so one case can't affect another.
@@ -615,6 +622,8 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 ### Phase 4: Database checks (week 4, first half)
 
 - Build `dbstate.py` and add it to the verdict.
+- Let the rightful owner use an object after someone else was refused it (section 5).
+- With nothing left untested, a clean app now exits with 0.
 - **[UDAY WRITES]** `fingerprint(connection, tables)`
 - **Done when:** the demo bug "returns 403 after saving the change" is found and the changed table is named.
 - **Be able to explain:** transactions, commit and rollback; how a 403 can still change data.
