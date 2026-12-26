@@ -25,6 +25,7 @@ def result(outcome: Outcome, path: str = "/x") -> Result:
         ([], [], 2),
         ([Outcome.INCONCLUSIVE, Outcome.ACCESS_ALLOWED], LEFT_OUT, 1),
         ([Outcome.DATA_CHANGED], [], 1),
+        ([Outcome.DATA_LEAKED], [], 1),
         ([Outcome.PASS, Outcome.OVER_RESTRICTED], [], 1),
     ],
 )
@@ -39,10 +40,10 @@ def test_the_report_shows_everything_with_high_findings_first():
         result(Outcome.INCONCLUSIVE, "/unclear"),
         result(Outcome.PASS),
     ]
-    text = results_text(results, LEFT_OUT, ["api.example.com"], ["audit_log"])
+    text = results_text(results, [results[0].case], LEFT_OUT, ["api.example.com"], ["audit_log"])
     assert text.index("/high") < text.index("/low") < text.index("/unclear") < text.index("list contents")
     assert "shop.py:7" in text
     assert "Blocked connections to: api.example.com" in text
     assert "Ignored tables: audit_log" in text
-    assert "Database changes: not checked yet" in text
+    assert "Does not apply: 1" in text
     assert "4 cases: 1 passed, 2 findings, 1 inconclusive" in text

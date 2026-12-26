@@ -69,6 +69,15 @@ def test_a_missing_hook_is_named(load, line):
     assert line in str(error.value)
 
 
+def test_a_list_with_owners_needs_a_resource_hook(tmp_path):
+    file = tmp_path / "hooks.py"
+    file.write_text(GOOD, encoding="utf-8")
+    owned = {"GET /bills": {"list_of": "bill", "allow": {"buyer": "own"}}}
+    with pytest.raises(RouteGuardError, match='@hooks.resource\\("bill"\\)'):
+        load_hooks(file, make_policy(owned))
+    load_hooks(file, make_policy({"GET /bills": {"list_of": "bill", "allow": {"admin": "any"}}}))
+
+
 def test_two_hooks_for_the_same_thing_are_refused(load):
     with pytest.raises(RouteGuardError, match="two @hooks.login"):
         load(GOOD + "\n@hooks.login\ndef again(user): return {}\n")

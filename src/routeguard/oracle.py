@@ -24,11 +24,12 @@ class Outcome(StrEnum):
     OVER_RESTRICTED = "over_restricted"
     ACCESS_ALLOWED = "access_allowed"
     DATA_CHANGED = "data_changed"
+    DATA_LEAKED = "data_leaked"
     INCONCLUSIVE = "inconclusive"
 
     @property
     def is_finding(self) -> bool:
-        return self in (Outcome.OVER_RESTRICTED, Outcome.ACCESS_ALLOWED, Outcome.DATA_CHANGED)
+        return self not in (Outcome.PASS, Outcome.INCONCLUSIVE)
 
 
 def classify(status: int, redirects_to_login: bool) -> ResponseClass:
@@ -64,3 +65,10 @@ def decide(expected: Expected, response: ResponseClass, db_changed: bool, contro
     if blocked and control_ok:
         return Outcome.PASS
     return Outcome.INCONCLUSIVE
+
+
+def with_leak(outcome: Outcome) -> Outcome:
+    """The outcome when the response also shows someone else's data. Findings at least as bad stay."""
+    if outcome in (Outcome.ACCESS_ALLOWED, Outcome.DATA_CHANGED):
+        return outcome
+    return Outcome.DATA_LEAKED

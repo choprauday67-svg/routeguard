@@ -97,12 +97,13 @@ def scan(config: ConfigOption = Path("routeguard.yaml")) -> None:
         hooks = load_hooks(Path(policy.hooks), policy)
         check_app_database(hooks.database_url())
         plan = make_plan(routes, policy)
-        results = asyncio.run(run_cases(target, hooks, policy, plan.cases))
+        results, not_applicable = asyncio.run(run_cases(target, hooks, policy, plan.cases))
 
     skipped = [(route, policy.rules[route.key].skip) for route in routes if policy.rules[route.key].skip]
     if skipped:
         typer.echo(routes_text(f"Skipped: {len(skipped)}", skipped))
-    typer.echo(results_text(results, plan.not_tested, blocked_hosts, policy.database.ignore_tables))
+    ignored = policy.database.ignore_tables
+    typer.echo(results_text(results, not_applicable, plan.not_tested, blocked_hosts, ignored))
     raise typer.Exit(exit_code(results, plan.not_tested))
 
 

@@ -4,7 +4,7 @@ from itertools import product
 
 import pytest
 
-from routeguard.oracle import Expected, Outcome, ResponseClass, classify, decide
+from routeguard.oracle import Expected, Outcome, ResponseClass, classify, decide, with_leak
 
 ALLOW, DENY = Expected.ALLOW, Expected.DENY
 EXECUTED, BLOCKED = ResponseClass.EXECUTED, ResponseClass.BLOCKED
@@ -68,3 +68,11 @@ def test_decide(expected, response, changed, control, outcome):
 def test_the_table_covers_every_combination_once():
     combinations = [row[:4] for row in ROWS]
     assert len(combinations) == len(set(combinations)) == 2 * 4 * 2 * 2
+
+
+def test_a_leak_is_a_finding_unless_there_already_is_a_worse_one():
+    kept = {Outcome.ACCESS_ALLOWED, Outcome.DATA_CHANGED}
+    assert {outcome: with_leak(outcome) for outcome in Outcome} == {
+        outcome: outcome if outcome in kept else Outcome.DATA_LEAKED for outcome in Outcome
+    }
+    assert Outcome.DATA_LEAKED.is_finding

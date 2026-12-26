@@ -43,8 +43,14 @@ class Site:
         made = make_policy(rules, **policy)
         routes = [route for route in discover_routes(self.app) if route.key in rules]
         assert len(routes) == len(rules)
-        results = asyncio.run(run_cases(self.app, self.hooks, made, make_plan(routes, made).cases, seconds))
-        return {result.case.who: (result.outcome, result.detail) for result in results}
+        cases = make_plan(routes, made).cases
+        results, self.not_applicable = asyncio.run(run_cases(self.app, self.hooks, made, cases, seconds))
+        return {self.label(result.case): (result.outcome, result.detail) for result in results}
+
+    @staticmethod
+    def label(case) -> str:
+        """The two owners of a list have the same role, so use their names there."""
+        return case.user.name if case.rule.list_of and case.user else case.who
 
 
 @pytest.fixture
@@ -233,7 +239,7 @@ def test_each_case_gets_a_fresh_object_and_its_values_are_escaped(site):
     assert set(outcomes(site.scan(rule)).values()) == {PASS}
     assert seen == ["a/b?1", "a/b?2", "a/b?3", "a/b?4"]
     assert len({marker for _, marker in made}) == 4
-    assert all(marker.startswith("rg_") and marker.endswith("_clerk") for _, marker in made)
+    assert {owner for owner, _ in made} == {"clerk"}
 
 
 def test_a_visitor_sends_the_same_valid_body_as_an_allowed_user(site):
@@ -274,3 +280,134 @@ def test_an_app_that_does_not_start_is_an_error(site):
     with pytest.raises(RouteGuardError, match="failed to start") as error:
         asyncio.run(run_cases(broken_app, site.hooks, make_policy({}), []))
     assert "s3cret" not in str(error.value)
+
+
+class Notes:
+    """Notes with an owner, stored in a dictionary."""
+
+    def __init__(self, site):
+        self.rows: dict[int, tuple[str, str]] = {}
+        self.next_id = 0  # never starts again, so ids are not reused after a reset
+        site.hooks.resources["note"] = self.make
+        site.hooks.reset = self.rows.clear
+
+    def make(self, owner, marker):
+        self.next_id += 1
+        self.rows[self.next_id] = (owner.name, marker)
+        return {"note_id": self.next_id}
+
+
+OWN_NOTE = {"GET /notes/{note_id}": {"resource": "note", "allow": {"admin": "any", "buyer": "own"}}}
+OWN_LIST = {"GET /notes": {"list_of": "note", "allow": {"admin": "any", "buyer": "own"}}}
+
+
+def test_a_refusal_that_shows_the_object_is_a_leak(site):
+    notes = Notes(site)
+
+    @site.app.get("/notes/{note_id}")
+    def read(note_id: int, x_user: str | None = Header(None)):
+        user = site.user(x_user)
+        owner, text = notes.rows[note_id]
+        if user not in ("admin", owner):
+            raise HTTPException(403, f"You may not read: {text}")
+        return text
+
+    results = site.scan(OWN_NOTE)
+    assert outcomes(results) == {
+        "admin": PASS,
+        "buyer": PASS,
+        "buyer, someone else's note": Outcome.DATA_LEAKED,
+        "clerk": Outcome.DATA_LEAKED,
+        "logged out": PASS,
+    }
+    assert results["clerk"][1] == "returned 403 with data of buyer_a"
+
+
+def test_repeating_the_request_is_not_a_leak(site):
+    """Some apps use the text itself in the URL, and repeat it in the error."""
+    owners = {}
+
+    def make(owner, marker):
+        owners[marker] = owner.name
+        return {"note_id": marker}
+
+    @site.app.get("/notes/{note_id}")
+    def read(note_id: str, x_user: str | None = Header(None)):
+        if site.user(x_user) not in ("admin", owners[note_id]):
+            raise HTTPException(404, f"No note called {note_id}")
+
+    site.hooks.resources["note"] = make
+    assert set(outcomes(site.scan(OWN_NOTE)).values()) == {PASS}
+
+
+def list_app(site, visible):
+    """`visible(user, rows)` decides which (owner, text) rows a user gets."""
+    notes = Notes(site)
+
+    @site.app.get("/notes")
+    def index(x_user: str | None = Header(None)):
+        user = site.user(x_user)
+        if user == "clerk":
+            raise HTTPException(403)
+        return visible(user, list(notes.rows.values()))
+
+    return notes
+
+
+def test_a_filtered_list_passes(site):
+    list_app(site, lambda user, rows: [row for row in rows if user in ("admin", row[0])])
+    results = outcomes(site.scan(OWN_LIST))
+    assert set(results) == {"admin", "buyer_a", "buyer_b", "clerk", "logged out"}
+    assert set(results.values()) == {PASS}
+
+
+def test_an_unfiltered_list_is_a_leak_for_both_owners(site):
+    list_app(site, lambda user, rows: rows)
+    results = site.scan(OWN_LIST)
+    assert results["buyer_a"] == (Outcome.DATA_LEAKED, "returned 200 with data of buyer_b")
+    assert results["buyer_b"] == (Outcome.DATA_LEAKED, "returned 200 with data of buyer_a")
+    assert results["admin"][0] is PASS
+
+
+@pytest.mark.parametrize("blind", ["buyer_a", "buyer_b"])
+def test_if_either_owner_cannot_see_their_own_object_neither_list_passes(site, blind):
+    list_app(site, lambda user, rows: [row for row in rows if user == row[0] and user != blind])
+    results = site.scan(OWN_LIST)
+    for name in ("buyer_a", "buyer_b"):
+        assert results[name][0] is INCONCLUSIVE
+        assert f"{blind} can't see their own object" in results[name][1]
+
+
+def test_a_leak_is_reported_even_if_the_own_object_is_missing(site):
+    list_app(site, lambda user, rows: [row for row in rows if user != row[0]])
+    assert site.scan(OWN_LIST)["buyer_a"][0] is Outcome.DATA_LEAKED
+
+
+def test_a_failing_hook_for_a_list_is_inconclusive(site):
+    list_app(site, lambda user, rows: rows)
+
+    def fail(owner, marker):
+        raise RuntimeError
+
+    site.hooks.resources["note"] = fail
+    results = site.scan(OWN_LIST)
+    assert (
+        results["buyer_a"][0] is INCONCLUSIVE and 'the resource "note" hook failed' in results["buyer_a"][1]
+    )
+
+
+MONTHS = {"GET /notes/{note_id}/months/{month}": {"resource": "note", "allow": {"buyer": "own"}}}
+
+
+def test_a_mixed_path_with_the_same_value_does_not_apply(site):
+    notes = Notes(site)
+
+    @site.app.get("/notes/{note_id}/months/{month}")
+    def read(note_id: int, month: str, x_user: str | None = Header(None)):
+        if site.user(x_user) != notes.rows[note_id][0]:
+            raise HTTPException(403)
+
+    site.hooks.resources["note"] = lambda owner, marker: notes.make(owner, marker) | {"month": "2026-12"}
+    results = site.scan(MONTHS)
+    assert set(outcomes(results).values()) == {PASS}
+    assert [case.swap for case in site.not_applicable] == ["month"]

@@ -1,6 +1,7 @@
 """List every route in a FastAPI app."""
 
 import inspect
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -8,6 +9,9 @@ from typing import Any
 from fastapi import FastAPI, routing
 from starlette.routing import Mount, WebSocketRoute
 from starlette.routing import Route as StarletteRoute
+
+# Matches {order_id} and {file:path}
+PARAMETER = re.compile(r"{(\w+)(?::(\w+))?}")
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,11 @@ class Route:
     @property
     def key(self) -> str:
         return f"{self.method} {self.path}"
+
+    @property
+    def parameters(self) -> list[str]:
+        """The names in the path, from left to right."""
+        return [match[1] for match in PARAMETER.finditer(self.path)]
 
 
 def discover_routes(app: FastAPI) -> list[Route]:
