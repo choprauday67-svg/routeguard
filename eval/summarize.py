@@ -38,7 +38,7 @@ def summarize(raw: str) -> str:
         f"  {severity:<4}  {meaning}: {count}" for (severity, meaning), count in sorted(findings.items())
     ]
     kept = [line for line in lines if KEEP.fullmatch(line)]
-    note = "Raw output with route names is kept privately, because it describes a real business."
+    note = "Raw output with route names is kept privately, because it describes a real app."
     return "\n".join([note, "", *kept, *(["Findings by kind:", *kinds] if kinds else [])]) + "\n"
 
 
