@@ -683,20 +683,20 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 
 Decide these before seeing any results, and commit the list of flaws first.
 
-**Planted flaws.** Create about 20 patch files against the ERP copy, each adding one realistic flaw:
+**Planted flaws.** Create 20 patch files against the copies of the ERP and ProcureGraph, each adding one realistic flaw. Both apps are used because the ERP has only three ownership checks inside handlers and one list filtered by owner:
 
-| Type | Count |
-|---|---|
-| Role check removed | 5 |
-| Wrong role allowed | 3 |
-| Ownership check removed from a handler or query | 5 |
-| List not filtered by owner | 3 |
-| Data changed before the 403 | 2 |
-| Login check removed | 2 |
+| Type | ERP | ProcureGraph |
+|---|---|---|
+| Role check removed | 5 | 0 |
+| Wrong role allowed | 3 | 0 |
+| Ownership check removed from a handler or query | 3 | 2 |
+| List not filtered by owner | 1 | 2 |
+| Data changed before the 403 | 2 | 0 |
+| Login check removed | 2 | 0 |
 
 For each flaw, run on a fresh copy:
 
-1. the ERP's own existing test suite
+1. the app's own existing test suite
 2. RouteGuard
 3. one existing scanner, set up as fairly as possible, with its setup written down
 
