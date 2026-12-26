@@ -38,6 +38,16 @@ class Case:
         return self.user.role
 
     @property
+    def is_own_list(self) -> bool:
+        """Whether this case asks for a list that must hold only the user's own objects."""
+        return bool(
+            self.rule.list_of
+            and self.expected is Expected.ALLOW
+            and self.user is not None
+            and self.user.role in self.rule.own_roles
+        )
+
+    @property
     def rightful_owner(self) -> TestUser | None:
         """For someone trying to use another user's object: that other user."""
         if self.expected is Expected.ALLOW or self.user is None or self.user.role not in self.rule.own_roles:

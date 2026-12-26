@@ -13,7 +13,7 @@ from routeguard.errors import RouteGuardError
 from routeguard.hooks import Hooks
 from routeguard.oracle import Outcome
 from routeguard.planner import make_plan
-from routeguard.runner import run_cases
+from routeguard.runner import started
 
 PASS, INCONCLUSIVE = Outcome.PASS, Outcome.INCONCLUSIVE
 
@@ -62,9 +62,12 @@ class Site:
         routes = [route for route in discover_routes(self.app) if route.key in rules]
         assert len(routes) == len(rules)
         cases = make_plan(routes, made)
-        results, self.not_applicable = asyncio.run(
-            run_cases(self.app, self.hooks, made, self.database, cases, seconds)
-        )
+
+        async def go():
+            async with started(self.app, self.hooks, made, self.database, seconds) as runner:
+                return await runner.run(cases), runner.not_applicable
+
+        results, self.not_applicable = asyncio.run(go())
         return {self.label(result.case): (result.outcome, result.detail) for result in results}
 
     @staticmethod
@@ -298,7 +301,12 @@ def test_an_app_that_does_not_start_is_an_error(site):
         raise RuntimeError("s3cret")
 
     with pytest.raises(RouteGuardError, match="failed to start") as error:
-        asyncio.run(run_cases(broken_app, site.hooks, make_policy({}), site.database, []))
+
+        async def go():
+            async with started(broken_app, site.hooks, make_policy({}), site.database):
+                pass
+
+        asyncio.run(go())
     assert "s3cret" not in str(error.value)
 
 

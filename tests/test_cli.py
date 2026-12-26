@@ -1,5 +1,6 @@
 """Run the real command in its own process, so that imports and variables can't leak between tests."""
 
+import json
 import os
 import subprocess
 import sys
@@ -56,7 +57,7 @@ def test_scan_names_a_new_route_that_has_no_rule(routeguard, tmp_path):
 def test_the_fixed_demo_passes_and_exits_with_0(routeguard, tmp_path):
     (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
     result = routeguard("scan")
-    assert "43 cases: 43 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
+    assert "47 cases: 47 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
     assert "Signed webhook" in result.stdout
     assert result.returncode == 0
 
@@ -115,7 +116,7 @@ def test_expired_logins_are_inconclusive_and_never_pass(routeguard, tmp_path):
     result = routeguard("scan")
     assert result.returncode == 2
     # Only the two public routes work without a login.
-    assert "43 cases: 2 passed, 0 findings, 41 inconclusive" in result.stdout
+    assert "47 cases: 2 passed, 0 findings, 45 inconclusive" in result.stdout
     assert "the login for admin does not work on GET /auth/me" in result.stdout
 
 
@@ -137,14 +138,14 @@ def test_a_fresh_draft_is_incomplete(routeguard):
     assert routeguard("init", "demo.main:app", "--app-env", "DEMO_DB_URL").returncode == 0
     result = routeguard("scan")
     assert result.returncode == 2
-    assert "INCOMPLETE: 12 routes without a rule" in result.stdout
+    assert "INCOMPLETE: 13 routes without a rule" in result.stdout
 
 
 def test_init_writes_a_draft_without_guessing(routeguard, tmp_path):
     result = routeguard("init", "demo.main:app", "--app-env", "DEMO_DB_URL")
     assert result.returncode == 0, result.stderr
     draft = (tmp_path / "routeguard.yaml").read_text(encoding="utf-8")
-    assert draft.count("allow: TODO") == 12
+    assert draft.count("allow: TODO") == 13
     assert "require_admin" not in draft
 
 
@@ -182,3 +183,74 @@ def test_a_crash_exits_with_2_not_1(routeguard, tmp_path):
     result = routeguard("init", "broken:app", "--app-env", "DEMO_DB_URL")
     assert result.returncode == 2
     assert "ZeroDivisionError" in result.stderr
+
+
+SUITE = f"pytest {(ROOT / 'demo' / 'tests').as_posix()}"
+
+
+def report(tmp_path):
+    return json.loads((tmp_path / ".routeguard" / "report.json").read_text(encoding="utf-8"))
+
+
+def test_mutate_with_the_shops_own_tests(routeguard, tmp_path):
+    """The Phase 5 goal: CAUGHT, MISSED for two reasons, MASKED, and a score."""
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    result = routeguard("mutate", "--tests", SUITE)
+    assert result.returncode == 1, result.stderr
+    guard = "demo.auth:require_role"
+    for line in (
+        f"CAUGHT  DELETE /expenses/{{expense_id}}    {guard}: a test failed",
+        f"MISSED  POST /expenses    {guard}: no test sends a forbidden user here",
+        f"MISSED  GET /expenses    {guard}: a test sends a forbidden user but doesn't check the result",
+        f"MASKED  GET /expenses/{{expense_id}}    {guard}: a second check still refused",
+        "Protected, but without a check that can be removed: 4",
+        "ACCESS SCORE   20 / 100     limited by: test strength",
+    ):
+        assert line in result.stdout
+    data = report(tmp_path)
+    assert (data["state"], data["score"], data["limited_by"]) == ("scored", 20, "test_strength")
+    assert data["test_strength"] == {"caught": 1, "missed": 4, "masked": 1, "errors": 0}
+    assert data["skipped"] == [
+        {"route": "POST /webhooks/payment", "reason": "Signed webhook, not role based"}
+    ]
+    assert [item["kind"] for item in data["items"]].count("missed_removal") == 4
+
+
+def test_mutate_with_routeguards_own_cases(routeguard, tmp_path):
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    result = routeguard("mutate")
+    assert result.returncode == 0, result.stderr
+    assert "REMOVED CHECKS: 6 (5 caught, 0 missed, 1 masked, 0 error)" in result.stdout
+    assert "PARTIAL: 100% verified, test strength unknown" in result.stdout
+    assert report(tmp_path)["test_strength"] is None
+
+
+def test_a_hole_withholds_the_score(routeguard, tmp_path):
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    result = routeguard("scan", DEMO_BUGS="unfiltered_order_list")
+    assert "NOT SAFE: 1 open hole\n" in result.stdout  # two findings, one for each buyer, but one hole
+    data = report(tmp_path)
+    assert (data["state"], data["score"]) == ("not_safe", None)
+    assert data["items"][0]["severity"] == "high"
+
+
+def test_a_failed_run_leaves_no_outdated_report(routeguard, tmp_path):
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    assert routeguard("scan").returncode == 0
+    assert report(tmp_path)["state"] == "partial"
+    assert routeguard("scan", ROUTEGUARD_DB_URL="").returncode == 2
+    assert not (tmp_path / ".routeguard" / "report.json").exists()
+
+
+def test_a_missing_rule_is_in_the_report(routeguard, tmp_path):
+    assert routeguard("init", "demo.main:app", "--app-env", "DEMO_DB_URL").returncode == 0
+    assert routeguard("mutate").returncode == 2
+    assert report(tmp_path)["state"] == "incomplete"
+    assert len(report(tmp_path)["items"]) == 13
+
+
+def test_a_tests_option_that_is_not_pytest_is_refused(routeguard, tmp_path):
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    result = routeguard("mutate", "--tests", "make test")
+    assert result.returncode == 2
+    assert "must start with pytest" in result.stderr
