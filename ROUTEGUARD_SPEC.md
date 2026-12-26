@@ -42,7 +42,7 @@ Web dashboard, browser extension, AI features, other frameworks, GraphQL, SSRF, 
 6. Never point the tool at a live site or production database. Never print or commit secrets.
 7. Never add a login bypass to a target app.
 8. If this spec conflicts with what the code actually does, stop and say so. Do not work around it silently.
-9. Keep dependencies to: `httpx`, `pyyaml`, `pydantic`, `typer`, `rich`, `sqlalchemy`, `asgi-lifespan`. Development: `pytest`, `ruff`. The extension uses TypeScript and the VS Code API only. Ask before adding more.
+9. Keep dependencies to: `httpx`, `pyyaml`, `pydantic`, `typer`, `rich`, `sqlalchemy`, `asgi-lifespan`. Development: `pytest`, `ruff`, `fastapi` (for the demo app and the tests). At run time RouteGuard uses the FastAPI already installed with the target app and never installs or upgrades it. The extension uses TypeScript and the VS Code API only. Ask before adding more.
 10. Small commits, one idea each.
 
 ## 3. Architecture
@@ -166,12 +166,14 @@ rules:
 
 database:
   url_env: ROUTEGUARD_DB_URL
+  app_env: [DATABASE_URL]        # variables the app reads its own database URL from
   ignore_tables: [audit_log, login_attempts]
 
 mutate:
   guards:
     - call: "myapp.auth:require_admin"
       returns: current_user      # parameter to hand back when the check is removed
+      deny_status: [403]         # statuses this guard raises to refuse; default [403]
 ```
 
 Meaning of `allow`:
@@ -179,6 +181,8 @@ Meaning of `allow`:
 - `any`: this role may use the route on any object.
 - `own`: only on objects that user owns.
 - A role not listed is denied. A logged-out visitor is always denied unless `public: true`.
+
+`deny_status` exists because not every guard refuses with 403. An ownership guard may raise 404 so that IDs can't be probed; it needs `deny_status: [404]`. Never list 401 for a guard that only checks login: removing it leaves no user to hand back.
 
 A route with no rule is an error. That is deliberate: a new route cannot be forgotten.
 
@@ -269,13 +273,32 @@ Before and after each denied request, fingerprint every table: read all rows, tu
 
 ## 7. Safety
 
-`scan` and `mutate` send real delete and update requests, so they refuse to start unless:
+**Set the test database before importing the app.** Many apps load a `.env` file on import, and that file may name the production database. A check made after the import is too late. So, in this order:
+
+1. Read the test URL from `url_env` and check it against the rules below.
+2. Put that URL into every variable listed in `app_env`, in RouteGuard's own process only. `python-dotenv` (by default) and `pydantic-settings` both let existing environment variables win over a `.env` file.
+3. Only then import the app and the hook file.
+4. Check what the app really uses (rule 3 below) before sending any request.
+
+If `app_env` is missing or empty, refuse to start. Never read, print or copy the app's `.env` file.
+
+`scan` and `mutate` (without `--tests`) send real delete and update requests, so they refuse to start unless:
 
 1. The database host is `localhost`, `127.0.0.1`, `::1` or a local file.
 2. The database name contains `test`.
 3. The URL that the **app itself** is using matches those rules too, not only RouteGuard's own setting. The hook file exposes the app's database URL for this check.
 
-While running, block outgoing Python socket connections to anything except the local machine, so a test can't send a Gmail message or call Gemini. Database drivers written in C bypass this block, which is why rules 1-3 exist separately. External services should also be stubbed in the hook file.
+### Safety in `mutate --tests`
+
+The app's own suite chooses its own database, often in-memory SQLite, and may set a deliberately unreachable URL so that nothing real can be touched. Checking the configured URL would wrongly refuse such a suite, so check the real connections instead:
+
+- Before pytest starts, set every `app_env` variable to the test URL, or to an unreachable placeholder if there is none. The suite may override it.
+- Listen for SQLAlchemy's `do_connect` event on the `Engine` class, which fires before each new connection. Allow in-memory SQLite, a local SQLite file, or a server that meets rules 1 and 2. Refuse anything else before it connects, and stop the run.
+- Print the databases that were used in the report.
+
+Limit: a driver used without SQLAlchemy, such as a separate `psycopg` pool, is not seen by this event. The environment variables set in the first step are the protection there.
+
+While running, block outgoing Python socket connections to anything except the local machine, so a test can't send a Gmail message or call Gemini. Database drivers written in C bypass this block, which is why the database checks above exist separately. External services should also be stubbed in the hook file.
 
 ## 8. Break-it mode
 
@@ -284,7 +307,7 @@ While running, block outgoing Python socket connections to anything except the l
 For each configured guard on each route:
 
 1. Replace the guard with a wrapper through `app.dependency_overrides`.
-2. The wrapper calls the real guard. If it raises **403** for the target route, the wrapper swallows the error and returns the value named in `returns`. Everything else, including 401, passes through.
+2. The wrapper calls the real guard. If it raises an exception whose `status_code` is in the guard's `deny_status` (default 403) for the target route, the wrapper swallows it and returns the value named in `returns`. Everything else, including 401, passes through. The exception does **not** have to be FastAPI's `HTTPException`: apps often raise their own class and turn it into a response with an exception handler.
 3. Run the tests for that route.
 4. Restore the original override, always, in a `finally` block.
 
@@ -292,6 +315,18 @@ For each configured guard on each route:
 
 - `routeguard mutate`: uses RouteGuard's own policy cases.
 - `routeguard mutate --tests "pytest tests/"`: runs the app's **existing** suite once per removed check, using the pytest plugin. pytest also runs `unittest` tests. This is the most interesting result.
+
+### Finding the app inside a test suite
+
+`--tests` mode can't assume one shared `app` object. A suite may call `create_app()` once per test file, so changing `myapp.main:app` would have no effect on it.
+
+The pytest plugin therefore wraps `FastAPI.__call__` once. Every request to every FastAPI app in the process passes through it, however the app was created. On each request it:
+
+1. installs the override on that app if it isn't there yet;
+2. notes whether the wrapper swallowed a denial during this request;
+3. records the final response status, after the app's exception handlers and middleware.
+
+The real `FastAPI.__call__` and all original overrides are restored in a `finally` block. `mutate` without `--tests` may use the app named in `routeguard.yaml` directly.
 
 ### Result for each removed check
 
@@ -302,15 +337,29 @@ For each configured guard on each route:
 | MASKED | The removal took effect, but a second check still blocked the request | no, listed |
 | ERROR | The app crashed or the tests were already failing | no, listed |
 
+Decide in this order, for one removed check:
+
+1. The suite failed before any removal, the app crashed, or the override was lost: **ERROR**.
+2. A test that passed before now fails: **CAUGHT**.
+3. The wrapper never swallowed a denial: **MISSED**, "no test sends a forbidden user here".
+4. It did, and every such request still ended with 401, 403 or one of the guard's `deny_status` values: **MASKED**.
+5. Otherwise, at least one forbidden request got past the check and no test noticed: **MISSED**, "a test sends a forbidden user but doesn't check the result".
+
+Rules 4 and 5 use the final status recorded by the plugin, because passing tests alone can't tell them apart. If a guard's `deny_status` includes 404, a final 404 may only mean the object doesn't exist. Report it as MASKED and say so in the reason.
+
 Record whether the wrapper actually swallowed a denial. If it never fired, no test tried that route as a forbidden user. In `--tests` mode that is a MISSED with the reason "no test sends a forbidden user here".
 
 `test strength = CAUGHT / (CAUGHT + MISSED)`. Always print the MASKED and ERROR counts beside it. This feeds the Access Score in section 9.
 
 ### Known limits, to be stated in the README
 
-- It removes checks written as FastAPI dependencies. Checks written inside a handler, or as a `WHERE owner_id = ...` clause, are not removed automatically. Those are covered by the hand-planted flaws in section 12.
-- If the test suite clears `dependency_overrides`, the removal is lost. Detect this and report ERROR.
+- It removes checks written as FastAPI dependencies. Checks written inside a handler, or as a `WHERE owner_id = ...` clause, are not removed automatically. Those are covered by `scan` and by the hand-planted flaws in section 12. The report lists every protected route that has no removable check, so that test strength can't be mistaken for covering them.
+- If the test suite clears `dependency_overrides`, the removal is lost until the next request, when the plugin puts it back. If the suite replaces the same guard with its own override, the removal can't be tested: report ERROR.
 - With a complete policy, RouteGuard's own cases should catch nearly every removal. That is expected and not impressive by itself. Test strength on the **existing** test suite is the meaningful one, so only that is used in the Access Score.
+
+### FastAPI versions to test
+
+Every test that touches discovery or overrides runs on **0.115.6**, **0.165.2** (the version the ERP pins) and **0.168.5**.
 
 ### Already verified by experiment (26 Dec 2026, FastAPI 0.115.6 and 0.168.5)
 
@@ -322,9 +371,9 @@ Record whether the wrapper actually swallowed a denial. If it never fired, no te
 Working core of the wrapper:
 
 ```python
-def make_wrapper(guard, returns, is_target, on_fire):
+def make_wrapper(guard, returns, is_target, on_fire, deny_status=(403,)):
     def handle(exc, request, kwargs):
-        if exc.status_code == 403 and is_target(request):
+        if getattr(exc, "status_code", None) in deny_status and is_target(request):
             on_fire()
             return kwargs.get(returns) if returns else None
         raise exc
@@ -333,13 +382,13 @@ def make_wrapper(guard, returns, is_target, on_fire):
         async def wrapper(rg_request: Request, **kwargs):
             try:
                 return await guard(**kwargs)
-            except HTTPException as exc:
+            except Exception as exc:
                 return handle(exc, rg_request, kwargs)
     else:
         def wrapper(rg_request: Request, **kwargs):
             try:
                 return guard(**kwargs)
-            except HTTPException as exc:
+            except Exception as exc:
                 return handle(exc, rg_request, kwargs)
 
     # FastAPI reads the signature to resolve the guard's own dependencies.
@@ -385,6 +434,8 @@ Why the lower one: protection is only as good as its weaker half, and an average
 | `mutate --tests` not run, or nothing countable | `PARTIAL: 94% verified, test strength unknown` |
 | No boundaries in the policy | `NO SCORE: nothing to check` |
 
+**Low-severity findings** (an allowed user is blocked) never withhold the score or change it directly, because over-restriction is not a hole. They are always displayed beside the score and still give exit code 1. They can lower Verified indirectly: if the blocked user was the only allowed case for that route, its denied cases have no control and become INCONCLUSIVE.
+
 If several apply, show the first one in this table. A real hole must never appear as "96/100".
 
 ### Example output
@@ -409,7 +460,7 @@ The numbers above are made up to show the layout. Never copy them into the READM
 1. Adding a high-severity hole removes the score completely.
 2. An inconclusive boundary never raises the score.
 3. Deleting a useful permission test never raises the score.
-4. Skipped and masked items are always displayed, so they can't be used to hide problems.
+4. Skipped items, masked items and low-severity findings are always displayed, so they can't be used to hide problems.
 5. The same input always gives the same score.
 6. 99.9% shows as 99, never 100.
 
@@ -483,7 +534,7 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 - Build `demo/`: users, orders and expenses on SQLite with admin, accountant and buyer roles. Add switches that turn on specific bugs.
 - Build `discovery.py`, `policy.py` and `routeguard init`, which writes a draft policy listing every route with `allow: TODO`.
 - **[UDAY WRITES]** `find_unruled_routes(routes, policy)`
-- **Done when:** adding a route to the demo without a rule makes the tool exit with code 2 and name that route. Discovery is tested with nested routers on both FastAPI versions from section 8.
+- **Done when:** adding a route to the demo without a rule makes the tool exit with code 2 and name that route. Discovery is tested with nested routers on all three FastAPI versions from section 8.
 - **Be able to explain:** how FastAPI dependencies work; why the policy isn't generated from the code.
 
 ### Phase 2: Users, runner and role checks (week 2)
@@ -513,7 +564,7 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 - Build `mutate.py`, then `pytest_plugin.py` and `--tests`.
 - Build `score.py` and the versioned `report.json`.
 - **[UDAY WRITES]** `access_score(...)` and the CAUGHT/MISSED/MASKED decision.
-- **Done when:** on the demo, one check with a good test is CAUGHT, one with only an admin test is MISSED, one with two checks is MASKED, and overrides are restored even after a crash. Tested on both FastAPI versions. All score rules in section 9 have a passing test.
+- **Done when:** on the demo, one check with a good test is CAUGHT, one with only an admin test is MISSED, one with two checks is MASKED, and overrides are restored even after a crash. A guard that raises a custom exception, a guard that refuses with 404, and an app built by `create_app()` inside a test are all covered. Tested on all three FastAPI versions. All score rules in section 9 have a passing test.
 - **Be able to explain:** mutation testing; closures; why the wrapper must copy the signature; why the score takes the lower number instead of an average.
 
 ### Phase 6: The ERP (week 6)
