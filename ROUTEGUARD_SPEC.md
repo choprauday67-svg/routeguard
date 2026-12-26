@@ -361,41 +361,51 @@ Record whether the wrapper actually swallowed a denial. If it never fired, no te
 
 Every test that touches discovery or overrides runs on **0.115.6**, **0.165.2** (the version the ERP pins) and **0.168.5**.
 
-### Already verified by experiment (26 Dec 2026, FastAPI 0.115.6 and 0.168.5)
+### Already verified by experiment (26 Dec 2026, FastAPI 0.115.6 and 0.168.5; the wrapper below also on 0.165.2)
 
 - Editing `route.dependant.dependencies` works on 0.115.6 but **silently does nothing** on 0.168.5 for included routers. Do not use it.
 - `dependency_overrides` with a signature-preserving wrapper works on both versions, for sync and async guards.
 - On 0.168.5, `app.routes` no longer lists included routes directly. Use `fastapi.routing.iter_route_contexts(app.routes)` when it exists, and otherwise loop over `app.routes`.
+- A guard that already takes a `Request` must keep that parameter: FastAPI fills only one, so adding a second makes every request crash. The wrapper below reuses it.
+- `eval_str=True` is needed for apps that use `from __future__ import annotations`. Otherwise the wrapper copies annotations as text, and a guard's own `Request` parameter isn't recognised.
+- On 0.165.2 and 0.168.5, `request.scope["route"].path` leaves out the prefix of an included router (`/a/y` instead of `/r/a/y`). Never identify the target route by it. Match the method and the full path template from discovery against `request.scope["path"]`, and test routes whose templates overlap.
 - A plugin removing a check for one route made an existing `unittest` test fail when run through pytest, as intended.
 
 Working core of the wrapper:
 
 ```python
 def make_wrapper(guard, returns, is_target, on_fire, deny_status=(403,)):
+    # FastAPI reads the signature to resolve the guard's own dependencies.
+    KW = inspect.Parameter.KEYWORD_ONLY
+    original = inspect.signature(guard, eval_str=True)
+    params = [p.replace(kind=KW) for p in original.parameters.values()]
+    # FastAPI fills only one Request parameter, so reuse the guard's own if it has one.
+    own = next((p.name for p in params if p.annotation is Request), None)
+    request_name = own or "rg_request"
+    if own is None:
+        params.insert(0, inspect.Parameter(request_name, KW, annotation=Request))
+    def split(kwargs):
+        request = kwargs[request_name]
+        return request, kwargs if own else {k: v for k, v in kwargs.items() if k != request_name}
     def handle(exc, request, kwargs):
         if getattr(exc, "status_code", None) in deny_status and is_target(request):
             on_fire()
             return kwargs.get(returns) if returns else None
         raise exc
-
     if inspect.iscoroutinefunction(guard):
-        async def wrapper(rg_request: Request, **kwargs):
+        async def wrapper(**kwargs):
+            request, kwargs = split(kwargs)
             try:
                 return await guard(**kwargs)
             except Exception as exc:
-                return handle(exc, rg_request, kwargs)
+                return handle(exc, request, kwargs)
     else:
-        def wrapper(rg_request: Request, **kwargs):
+        def wrapper(**kwargs):
+            request, kwargs = split(kwargs)
             try:
                 return guard(**kwargs)
             except Exception as exc:
-                return handle(exc, rg_request, kwargs)
-
-    # FastAPI reads the signature to resolve the guard's own dependencies.
-    KW = inspect.Parameter.KEYWORD_ONLY
-    original = inspect.signature(guard)
-    params = [inspect.Parameter("rg_request", KW, annotation=Request)]
-    params += [p.replace(kind=KW) for p in original.parameters.values()]
+                return handle(exc, request, kwargs)
     wrapper.__signature__ = original.replace(parameters=params)
     return wrapper
 ```
