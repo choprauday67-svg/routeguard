@@ -19,3 +19,6 @@ dist/
 # Databases
 *.db
 *.sqlite3
+
+# Policies, hooks and raw results of private apps. Has its own local git history.
+private/
