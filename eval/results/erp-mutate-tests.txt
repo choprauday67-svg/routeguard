@@ -1,0 +1,15 @@
+Raw output with route names is kept privately, because it describes a real business.
+
+date: 2026-12-26 20:36:20
+command: routeguard mutate --tests pytest tests/
+routeguard: commit 66d8cd2 with uncommitted changes
+python 3.11.9, fastapi 0.165.2, sqlalchemy 2.0.59, postgres 17
+exit code: 1, 271 seconds
+Skipped: 1
+446 cases: 427 passed, 18 findings, 1 inconclusive
+REMOVED CHECKS: 102 (27 caught, 75 missed, 0 masked, 0 error)
+Protected, but without a check that can be removed: 5
+NOT SAFE: 2 open holes
+Findings by kind:
+  HIGH  access allowed: 2
+  LOW   an allowed user is blocked: 16
