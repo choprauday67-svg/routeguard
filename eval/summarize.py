@@ -22,7 +22,10 @@ KEEP = re.compile(
     rf"|REMOVED CHECKS: \d+ \(\d+ caught, \d+ missed, \d+ masked, \d+ error\)"
     rf"|Protected, but without a check that can be removed: \d+"
     rf"|NOT SAFE: \d+ open holes?"
-    rf"|ACCESS SCORE +\d+ / 100[a-z (),]*"
+    rf"|ACCESS SCORE +\d+ / 100(?: +limited by: (?:verified|test strength))?"
+    rf"|  Verified +\d+ of \d+ boundaries +\d+%"
+    rf"|  Test strength +\d+ of \d+ removals +\d+%"
+    rf"|PARTIAL: \d+% verified, test strength unknown"
     rf"|Tests that were skipped: \d+\..*"
 )
 FINDING = re.compile(r"  (HIGH|LOW) +\S+ \S+    [^:]+: ([a-z' ,]+) \(")
