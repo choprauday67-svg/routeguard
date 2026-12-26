@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "routeguard"
+version = "0.0.1"
+description = "Access-control testing for FastAPI apps"
+requires-python = ">=3.11"
+dependencies = [
+    "asgi-lifespan",
+    "httpx",
+    "pydantic>=2",
+    "pyyaml",
+    "rich",
+    "sqlalchemy>=2",
+    "typer",
+]
+
+[project.optional-dependencies]
+# fastapi is for the demo app and the tests. At run time the target app brings its own.
+dev = ["fastapi", "pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = ["*.md"]  # never reformat the spec
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
