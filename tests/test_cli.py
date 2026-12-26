@@ -56,9 +56,9 @@ def test_scan_names_a_new_route_that_has_no_rule(routeguard, tmp_path):
 def test_the_fixed_demo_passes_but_untested_parts_keep_the_exit_code_at_2(routeguard, tmp_path):
     (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
     result = routeguard("scan")
-    assert "38 cases: 38 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
-    assert "NOT TESTED YET: 4" in result.stdout
-    assert "Database changes: not checked yet" in result.stdout
+    assert "43 cases: 43 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
+    assert "NOT TESTED YET: 1" in result.stdout
+    assert "whether refused requests changed the database" in result.stdout
     assert "Signed webhook" in result.stdout
     assert result.returncode == 2
 
@@ -70,6 +70,31 @@ def test_the_missing_admin_check_is_found(routeguard, tmp_path):
     assert "FINDINGS: 2" in result.stdout
     for role in ("accountant", "buyer"):
         assert f"HIGH  DELETE /expenses/{{expense_id}}    {role}: access allowed" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("bug", "count", "finding"),
+    [
+        ("any_order_readable", 1, "GET /orders/{order_id}    buyer, someone else's order: access allowed"),
+        ("unfiltered_order_list", 2, "GET /orders    buyer: someone else's data shown"),
+        (
+            "item_parent_only",
+            1,
+            "GET /orders/{order_id}/items/{item_id}    buyer, own path but someone else's item_id",
+        ),
+    ],
+)
+def test_each_ownership_bug_is_found_and_nothing_else(routeguard, tmp_path, bug, count, finding):
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    result = routeguard("scan", DEMO_BUGS=bug)
+    assert result.returncode == 1
+    assert f"FINDINGS: {count}\n" in result.stdout
+    assert f"HIGH  {finding}" in result.stdout
+
+
+def test_a_bug_that_is_not_tested_yet_does_not_exit_with_0(routeguard, tmp_path):
+    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
+    assert routeguard("scan", DEMO_BUGS="save_before_403").returncode == 2
 
 
 def test_expired_logins_are_inconclusive_and_never_pass(routeguard, tmp_path):
@@ -84,7 +109,7 @@ def test_expired_logins_are_inconclusive_and_never_pass(routeguard, tmp_path):
     result = routeguard("scan")
     assert result.returncode == 2
     # Only the two public routes work without a login.
-    assert "38 cases: 2 passed, 0 findings, 36 inconclusive" in result.stdout
+    assert "43 cases: 2 passed, 0 findings, 41 inconclusive" in result.stdout
     assert "the login for admin does not work on GET /auth/me" in result.stdout
 
 

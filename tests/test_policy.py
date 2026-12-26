@@ -17,7 +17,7 @@ def valid() -> dict:
         "app": "shop.main:app",
         "hooks": "hooks.py",
         "auth_probe": "GET /me",
-        "users": {"admin": {"role": "admin"}, "buyer_a": {"role": "buyer"}},
+        "users": {"admin": {"role": "admin"}, "buyer_a": {"role": "buyer"}, "buyer_b": {"role": "buyer"}},
         "rules": {
             "GET /me": {"allow": {"admin": "any", "buyer": "any"}},
             "GET /orders/{order_id}": {"resource": "order", "allow": {"admin": "any", "buyer": "own"}},
@@ -71,6 +71,25 @@ def test_a_badly_written_route_name_is_refused(tmp_path, key):
     data["rules"][key] = {"public": True}
     with pytest.raises(RouteGuardError, match="orders"):
         load(tmp_path, data)
+
+
+def test_own_needs_two_users_with_the_role(tmp_path):
+    data = valid()
+    del data["users"]["buyer_b"]
+    with pytest.raises(RouteGuardError, match="'own' needs two test users with the role buyer"):
+        load(tmp_path, data)
+
+
+def test_who_sees_everything(tmp_path):
+    rules = load(tmp_path, valid() | {"auth_probe": "GET /me"}).rules
+    order = rules[ORDER.key]
+    assert order.own_roles == ["buyer"]
+    assert [order.sees_everything(role) for role in ("admin", "buyer", "other", None)] == [
+        True,
+        False,
+        False,
+        False,
+    ]
 
 
 def test_an_unknown_top_level_field_is_refused(tmp_path):

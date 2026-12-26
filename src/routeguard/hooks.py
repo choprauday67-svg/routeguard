@@ -94,8 +94,9 @@ def load_hooks(path: Path, policy: Policy) -> Hooks:
         f"@hooks.{kind}" for kind in ("login", "reset", "database_url") if not getattr(_registered, kind)
     ]
     for rule in policy.rules.values():
-        if rule.resource and rule.resource not in _registered.resources:
-            missing.append(f'@hooks.resource("{rule.resource}")')
+        for name in (rule.resource, rule.list_of if rule.own_roles else None):
+            if name and name not in _registered.resources:
+                missing.append(f'@hooks.resource("{name}")')
         if rule.body and rule.body not in _registered.bodies:
             missing.append(f'@hooks.body("{rule.body}")')
     if missing:

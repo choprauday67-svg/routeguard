@@ -49,6 +49,19 @@ class Rule(_Strict):
         """True while the rule is still the placeholder written by `routeguard init`."""
         return self.allow == TODO
 
+    @property
+    def own_roles(self) -> list[str]:
+        """Roles that may only use their own objects."""
+        return (
+            [role for role, access in self.allow.items() if access == "own"]
+            if isinstance(self.allow, dict)
+            else []
+        )
+
+    def sees_everything(self, role: str | None) -> bool:
+        """Whether this role may see anyone's data here. The role is None for a logged-out visitor."""
+        return self.public or (isinstance(self.allow, dict) and self.allow.get(role) == "any")
+
     @model_validator(mode="after")
     def _check(self) -> "Rule":
         if [self.allow is not None, self.public, self.skip is not None].count(True) != 1:
@@ -98,6 +111,9 @@ class Policy(_Strict):
         for key, rule in self.rules.items():
             if isinstance(rule.allow, dict) and (unknown := sorted(set(rule.allow) - known)):
                 raise ValueError(f"{key}: no test user has the role {', '.join(unknown)}")
+            for role in rule.own_roles:
+                if sum(user.role == role for user in self.users.values()) < 2:
+                    raise ValueError(f"{key}: 'own' needs two test users with the role {role}")
         return self
 
 

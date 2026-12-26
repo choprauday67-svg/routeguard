@@ -2,11 +2,13 @@
 
 from routeguard.discovery import Route
 from routeguard.oracle import Outcome
+from routeguard.planner import Case
 from routeguard.runner import Result
 
 FINDINGS = {
     Outcome.ACCESS_ALLOWED: ("HIGH", "access allowed"),
     Outcome.DATA_CHANGED: ("HIGH", "refused, but data changed"),
+    Outcome.DATA_LEAKED: ("HIGH", "someone else's data shown"),
     Outcome.OVER_RESTRICTED: ("LOW", "an allowed user is blocked"),
 }
 
@@ -22,6 +24,7 @@ def exit_code(results: list[Result], not_tested: list[tuple[str, str]]) -> int:
 
 def results_text(
     results: list[Result],
+    not_applicable: list[Case],
     not_tested: list[tuple[str, str]],
     blocked_hosts: list[str],
     ignored_tables: list[str],
@@ -46,11 +49,15 @@ def results_text(
     if not_tested:
         lines.append(f"NOT TESTED YET: {len(not_tested)}")
         lines += [f"  {key}    {what}" for key, what in not_tested]
+    if not_applicable:
+        lines.append(f"Does not apply: {len(not_applicable)}")
+        lines += [
+            f"  {case.route.key}    {case.who}: both users have the same value" for case in not_applicable
+        ]
     if blocked_hosts:
         lines.append(f"Blocked connections to: {', '.join(sorted(set(blocked_hosts)))}")
     if ignored_tables:
         lines.append(f"Ignored tables: {', '.join(ignored_tables)}")
-    lines.append("Database changes: not checked yet")
     lines.append(
         f"{len(results)} cases: {passed} passed, {len(findings)} findings, {len(unclear)} inconclusive"
     )

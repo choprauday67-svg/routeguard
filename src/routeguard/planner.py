@@ -17,31 +17,43 @@ class TestUser:
 
 @dataclass(frozen=True)
 class Case:
-    """One kind of user trying one route. `user` is None for a logged-out visitor."""
+    """One user trying one route. `user` is None for a logged-out visitor."""
 
     route: Route
     rule: Rule
     user: TestUser | None
     expected: Expected
     owner: TestUser  # who the test object belongs to
+    swap: str | None = None  # a path parameter to take from an object of `swap_owner` instead
+    swap_owner: TestUser | None = None
 
     @property
     def who(self) -> str:
-        return self.user.role if self.user else "logged out"
+        if self.user is None:
+            return "logged out"
+        if self.swap:
+            return f"{self.user.role}, own path but someone else's {self.swap}"
+        if self.expected is Expected.DENY and self.user.role in self.rule.own_roles:
+            return f"{self.user.role}, someone else's {self.rule.resource}"
+        return self.user.role
 
 
 @dataclass
 class Plan:
     cases: list[Case] = field(default_factory=list)
-    not_tested: list[tuple[str, str]] = field(default_factory=list)  # route key, what is missing
+    not_tested: list[tuple[str, str]] = field(default_factory=list)  # where, what is missing
 
 
 def make_plan(routes: list[Route], policy: Policy) -> Plan:
-    """Every role once per route, plus a logged-out visitor. Allowed cases come first in each route."""
-    users = [TestUser(name, user.role) for name, user in policy.users.items()]
-    one_per_role: dict[str, TestUser] = {}
-    for user in users:
-        one_per_role.setdefault(user.role, user)
+    """What to try, with the allowed cases first in each route.
+
+    Users with the same role are interchangeable, so one of them stands for the role. A second one is
+    used only as the "someone else" of an `own` rule.
+    """
+    by_role: dict[str, list[TestUser]] = {}
+    for name, user in policy.users.items():
+        by_role.setdefault(user.role, []).append(TestUser(name, user.role))
+    anyone = next(iter(by_role.values()))[0]
 
     plan = Plan()
     for route in routes:
@@ -49,22 +61,42 @@ def make_plan(routes: list[Route], policy: Policy) -> Plan:
         if rule.skip:
             continue
         if rule.public:
-            plan.cases.append(Case(route, rule, None, Expected.ALLOW, users[0]))
-            continue
+            plan.cases.append(Case(route, rule, None, Expected.ALLOW, anyone))
+        else:
+            plan.cases += _allowed(route, rule, by_role)
+            plan.cases += _denied(route, rule, by_role)
 
-        # A test object belongs to someone who may own one, if the rule mentions owners at all.
-        owners = [u for role, u in one_per_role.items() if rule.allow.get(role) == "own"]
-        allowed = [u for role, u in one_per_role.items() if role in rule.allow]
-        owner = (owners or allowed)[0]
-        for user in allowed:
-            own_object = user if user in owners else owner
-            plan.cases.append(Case(route, rule, user, Expected.ALLOW, own_object))
-        for user in [*(u for u in one_per_role.values() if u not in allowed), None]:
-            plan.cases.append(Case(route, rule, user, Expected.DENY, owner))
-
-        for user in owners:
-            if rule.resource:
-                plan.not_tested.append((route.key, f"{user.role} using someone else's {rule.resource}"))
-        if rule.list_of:
-            plan.not_tested.append((route.key, f"whose {rule.list_of} records the list contains"))
+    if any(case.expected is Expected.DENY for case in plan.cases):
+        plan.not_tested.append(("all routes", "whether refused requests changed the database"))
     return plan
+
+
+def _usual_owner(rule: Rule, by_role: dict[str, list[TestUser]]) -> TestUser:
+    """An object belongs to someone who may own one, if the rule mentions owners at all."""
+    roles = rule.own_roles or [role for role in by_role if role in rule.allow]
+    return by_role[roles[0]][0]
+
+
+def _allowed(route: Route, rule: Rule, by_role: dict[str, list[TestUser]]) -> list[Case]:
+    cases = []
+    for role, users in by_role.items():
+        if role in rule.own_roles:
+            # For a list, the second user proves that their object exists and could have been leaked.
+            for user in users[: 2 if rule.list_of else 1]:
+                cases.append(Case(route, rule, user, Expected.ALLOW, user))
+        elif role in rule.allow:
+            cases.append(Case(route, rule, users[0], Expected.ALLOW, _usual_owner(rule, by_role)))
+    return cases
+
+
+def _denied(route: Route, rule: Rule, by_role: dict[str, list[TestUser]]) -> list[Case]:
+    cases = []
+    if rule.resource:
+        for role in rule.own_roles:
+            user, other = by_role[role][:2]
+            cases.append(Case(route, rule, user, Expected.DENY, other))
+            for name in route.parameters[1:]:
+                cases.append(Case(route, rule, user, Expected.DENY, user, swap=name, swap_owner=other))
+    owner = _usual_owner(rule, by_role)
+    strangers = [users[0] for role, users in by_role.items() if role not in rule.allow]
+    return cases + [Case(route, rule, user, Expected.DENY, owner) for user in [*strangers, None]]
