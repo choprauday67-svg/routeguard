@@ -2,7 +2,7 @@
 # Run from the repository root:  routeguard scan --config demo/routeguard.yaml
 
 app: "demo.main:app"
-hooks: "demo/routeguard_hooks.py"    # written in Phase 2
+hooks: "demo/routeguard_hooks.py"
 auth_probe: "GET /auth/me"
 
 users:
