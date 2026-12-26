@@ -1,14 +1,21 @@
-"""Make sure only a local test database can be reached, then import the app.
+"""Make sure only a local test database and no outside service can be reached, then import the app.
 
 The order matters. Many apps load a .env file while being imported, and it may name the production
 database. Variables that are already set win over the file, so they are set first.
 """
 
+import asyncio
 import importlib
+import ipaddress
 import os
+import socket
 import sys
 import traceback
+from asyncio import proactor_events
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from sqlalchemy.engine import make_url
@@ -59,6 +66,73 @@ def use_test_database(url_env: str, app_env: list[str]) -> None:
         os.environ[name] = url
 
 
+def check_app_database(url: object) -> None:
+    """Check the database the app says it is really using, which need not be the one it was given."""
+    if reason := unsafe_reason(str(url)):
+        raise RouteGuardError(
+            f"Refusing to start: the app's own database is not safe to use, because {reason}."
+        )
+
+
+class OutsideConnection(OSError):
+    """Raised instead of connecting to another computer."""
+
+
+@contextmanager
+def no_outside_network() -> Iterator[list[str]]:
+    """Block connections to other computers. Gives a list that collects the addresses that were blocked.
+
+    Libraries written in C, such as psycopg, are not affected. The database checks cover those.
+    """
+    blocked: list[str] = []
+
+    def check(sock: socket.socket, address: Any) -> None:
+        if sock.family in (socket.AF_INET, socket.AF_INET6) and not _is_this_computer(address[0]):
+            blocked.append(str(address[0]))
+            raise OutsideConnection("RouteGuard blocked a connection to another computer")
+
+    def guarded(name: str, address_at: int) -> Any:
+        original = getattr(socket.socket, name)
+
+        def replacement(self: socket.socket, *args: Any) -> Any:
+            check(self, args[address_at])
+            return original(self, *args)
+
+        return replacement
+
+    # On Windows, asyncio connects through the operating system directly and never calls socket.connect.
+    original_sock_connect = proactor_events.BaseProactorEventLoop.sock_connect
+
+    async def sock_connect(self: asyncio.AbstractEventLoop, sock: socket.socket, address: Any) -> Any:
+        check(sock, address)
+        return await original_sock_connect(self, sock, address)
+
+    replacements = {"connect": guarded("connect", 0), "connect_ex": guarded("connect_ex", 0)}
+    replacements["sendto"] = guarded("sendto", -1)
+    before = {name: vars(socket.socket).get(name) for name in replacements}
+    for name, replacement in replacements.items():
+        setattr(socket.socket, name, replacement)
+    proactor_events.BaseProactorEventLoop.sock_connect = sock_connect
+    try:
+        yield blocked
+    finally:
+        for name, original in before.items():
+            if original is None:
+                delattr(socket.socket, name)  # shows the one inherited from the C class again
+            else:
+                setattr(socket.socket, name, original)
+        proactor_events.BaseProactorEventLoop.sock_connect = original_sock_connect
+
+
+def _is_this_computer(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def import_app(import_path: str) -> FastAPI:
     """Import `package.module:name`. Call use_test_database first."""
     module_name, _, attribute = import_path.partition(":")
@@ -69,7 +143,7 @@ def import_app(import_path: str) -> FastAPI:
     try:
         target = importlib.import_module(module_name)
     except (Exception, SystemExit) as exc:
-        raise RouteGuardError(f"Importing {module_name} failed: {_describe(exc)}") from None
+        raise RouteGuardError(f"Importing {module_name} failed: {describe_error(exc)}") from None
     for part in attribute.split("."):
         target = getattr(target, part, None)
     if not isinstance(target, FastAPI):
@@ -77,7 +151,7 @@ def import_app(import_path: str) -> FastAPI:
     return target
 
 
-def _describe(exc: BaseException) -> str:
+def describe_error(exc: BaseException) -> str:
     """The error's type and place. Its message is left out, because it may contain settings or secrets."""
     if isinstance(exc, ImportError):
         return str(exc)

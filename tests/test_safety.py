@@ -1,9 +1,18 @@
+import asyncio
+import socket
 import sys
 
 import pytest
 
 from routeguard.errors import RouteGuardError
-from routeguard.safety import import_app, unsafe_reason, use_test_database
+from routeguard.safety import (
+    OutsideConnection,
+    check_app_database,
+    import_app,
+    no_outside_network,
+    unsafe_reason,
+    use_test_database,
+)
 
 
 @pytest.mark.parametrize(
@@ -102,3 +111,53 @@ def test_something_that_is_not_an_app_is_refused(module):
     for path in ("app_is_text:app", "app_is_text:missing", "app_is_text"):
         with pytest.raises(RouteGuardError):
             import_app(path)
+
+
+def test_the_apps_own_database_is_checked_too():
+    check_app_database("sqlite:///shop_test.db")
+    with pytest.raises(RouteGuardError) as error:
+        check_app_database("postgresql://user:s3cret@db.example.com/test")
+    assert "s3cret" not in str(error.value)
+
+
+OUTSIDE = ("203.0.113.5", 80)  # an address reserved for documentation
+
+
+def test_normal_connections_to_other_computers_are_blocked():
+    with no_outside_network() as blocked:
+        with pytest.raises(OutsideConnection):
+            socket.create_connection(OUTSIDE, timeout=1)
+        with socket.socket() as sock, pytest.raises(OutsideConnection):
+            sock.connect_ex(OUTSIDE)
+        with socket.socket(type=socket.SOCK_DGRAM) as sock, pytest.raises(OutsideConnection):
+            sock.sendto(b"x", OUTSIDE)
+    assert blocked == [OUTSIDE[0]] * 3
+
+
+@pytest.mark.parametrize("loop", [asyncio.new_event_loop, asyncio.SelectorEventLoop])
+def test_async_connections_to_other_computers_are_blocked(loop):
+    """On Windows the default loop never calls socket.connect, so it needs its own block."""
+
+    async def connect():
+        await asyncio.wait_for(asyncio.open_connection(*OUTSIDE), 1)
+
+    with no_outside_network() as blocked, asyncio.Runner(loop_factory=loop) as runner:
+        with pytest.raises(OutsideConnection):
+            runner.run(connect())
+    assert blocked == [OUTSIDE[0]]
+
+
+def test_this_computer_stays_reachable_and_the_block_is_removed():
+    before = (socket.socket.connect, socket.socket.sendto)
+
+    async def talk():
+        server = await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0)
+        async with server:
+            _, writer = await asyncio.open_connection(*server.sockets[0].getsockname())
+            writer.close()
+
+    with no_outside_network() as blocked:
+        assert socket.socket.connect is not before[0]
+        asyncio.run(talk())
+    assert blocked == []
+    assert (socket.socket.connect, socket.socket.sendto) == before
