@@ -7,6 +7,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 from helpers import make_policy
 
+from routeguard.dbstate import DatabaseUnreadable
 from routeguard.discovery import discover_routes
 from routeguard.errors import RouteGuardError
 from routeguard.hooks import Hooks
@@ -17,6 +18,22 @@ from routeguard.runner import run_cases
 PASS, INCONCLUSIVE = Outcome.PASS, Outcome.INCONCLUSIVE
 
 
+class FakeDatabase:
+    """One table, whose content is whatever `rows` holds."""
+
+    def __init__(self):
+        self.rows: list = []
+        self.broken = False
+
+    async def find_tables(self):
+        pass
+
+    async def fingerprint(self):
+        if self.broken:
+            raise DatabaseUnreadable("reading it failed")
+        return {"notes": repr(self.rows)}
+
+
 class Site:
     """An app with a `/me` route, plus hooks for it. The login is simply the user's name in a header."""
 
@@ -24,6 +41,7 @@ class Site:
         self.app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         self.dead: set[str] = set()  # names the app no longer accepts
         self.resets = 0
+        self.database = FakeDatabase()
         self.hooks = Hooks(login=lambda user: {"X-User": user.name}, reset=self.reset)
         self.app.get("/me")(self.me)
 
@@ -43,8 +61,10 @@ class Site:
         made = make_policy(rules, **policy)
         routes = [route for route in discover_routes(self.app) if route.key in rules]
         assert len(routes) == len(rules)
-        cases = make_plan(routes, made).cases
-        results, self.not_applicable = asyncio.run(run_cases(self.app, self.hooks, made, cases, seconds))
+        cases = make_plan(routes, made)
+        results, self.not_applicable = asyncio.run(
+            run_cases(self.app, self.hooks, made, self.database, cases, seconds)
+        )
         return {self.label(result.case): (result.outcome, result.detail) for result in results}
 
     @staticmethod
@@ -278,7 +298,7 @@ def test_an_app_that_does_not_start_is_an_error(site):
         raise RuntimeError("s3cret")
 
     with pytest.raises(RouteGuardError, match="failed to start") as error:
-        asyncio.run(run_cases(broken_app, site.hooks, make_policy({}), []))
+        asyncio.run(run_cases(broken_app, site.hooks, make_policy({}), site.database, []))
     assert "s3cret" not in str(error.value)
 
 
@@ -411,3 +431,170 @@ def test_a_mixed_path_with_the_same_value_does_not_apply(site):
     results = site.scan(MONTHS)
     assert set(outcomes(results).values()) == {PASS}
     assert [case.swap for case in site.not_applicable] == ["month"]
+
+
+def clerk_only(site, before_refusing=lambda: None):
+    @site.app.get("/x")
+    def x(x_user: str | None = Header(None)):
+        if x_user != "clerk":
+            before_refusing()
+            raise HTTPException(403)
+
+
+def test_a_refusal_that_changed_data_is_a_finding(site):
+    clerk_only(site, lambda: site.database.rows.append("saved"))
+    results = site.scan(CLERK_ONLY)
+    assert results["clerk"][0] is PASS
+    assert results["buyer"] == (Outcome.DATA_CHANGED, "returned 403, changed notes")
+    assert site.resets == 4  # once at the start, and after each request that changed something
+
+
+def test_a_crash_or_a_timeout_after_a_change_is_still_a_finding(site):
+    @site.app.get("/x")
+    async def x(x_user: str | None = Header(None)):
+        if x_user == "clerk":
+            return
+        site.database.rows.append("saved")
+        if x_user == "admin":
+            raise RuntimeError
+        await asyncio.sleep(30)
+
+    results = site.scan(CLERK_ONLY, seconds=0.2)
+    assert results["admin"] == (Outcome.DATA_CHANGED, "returned 500, changed notes")
+    assert results["buyer"][0] is Outcome.DATA_CHANGED
+    assert results["buyer"][1] == "no complete answer within 0.2 seconds, changed notes"
+
+
+def test_an_allowed_user_may_change_data(site):
+    @site.app.get("/x")
+    def x(x_user: str | None = Header(None)):
+        if x_user != "clerk":
+            raise HTTPException(403)
+        site.database.rows.append("saved")
+
+    assert set(outcomes(site.scan(CLERK_ONLY)).values()) == {PASS}
+
+
+def test_writes_by_logins_and_hooks_are_not_blamed_on_the_request(site):
+    def login(user):
+        site.database.rows.append(f"session of {user.name}")
+        return {"X-User": user.name}
+
+    def body(user):
+        site.database.rows.append("prepared")
+        return {}
+
+    site.hooks.login = login
+    site.hooks.bodies["thing"] = body
+    clerk_only(site)
+    rules = {"GET /x": {"allow": {"clerk": "any"}, "body": "thing"}}
+    assert set(outcomes(site.scan(rules)).values()) == {PASS}
+
+
+def test_a_change_made_while_the_login_was_dead_is_not_forgotten(site):
+    """The first request changes data and gets a 401. The second, with a new login, is clean."""
+    tokens = iter(range(100))
+    site.hooks.login = lambda user: {"X-User": f"{user.name}-{next(tokens)}"}
+
+    @site.app.get("/x")
+    def x(x_user: str | None = Header(None)):
+        if x_user is None or x_user in site.dead:
+            raise HTTPException(401)
+        if x_user.startswith("clerk"):
+            return
+        if x_user.startswith("admin") and not site.dead:
+            site.dead.add(x_user)
+            site.database.rows.append("saved")
+            raise HTTPException(401)
+        raise HTTPException(403)
+
+    results = site.scan(CLERK_ONLY)
+    assert results["admin"] == (Outcome.DATA_CHANGED, "returned 403, changed notes")
+    assert results["buyer"][0] is PASS
+
+
+def test_an_unreadable_database_is_never_a_pass(site):
+    site.database.broken = True
+    clerk_only(site)
+    results = site.scan(CLERK_ONLY)
+    assert results["clerk"][0] is PASS
+    assert results["buyer"][0] is INCONCLUSIVE
+    assert "the database could not be checked" in results["buyer"][1]
+
+
+@pytest.mark.parametrize(("status", "expected"), [(200, Outcome.ACCESS_ALLOWED), (403, INCONCLUSIVE)])
+def test_a_database_that_breaks_during_the_request(site, status, expected):
+    @site.app.get("/x")
+    def x(x_user: str | None = Header(None)):
+        if x_user != "clerk":
+            site.database.broken = True
+            return Response(status_code=status)
+
+    site.hooks.reset = lambda: setattr(site.database, "broken", False)
+    assert outcomes(site.scan(CLERK_ONLY))["admin"] is expected
+
+
+def test_a_refusal_proves_nothing_if_the_owner_cannot_use_the_object_either(site):
+    """The hook silently fails for the second buyer. Without asking them, this 404 would look like a pass."""
+    notes = Notes(site)
+
+    def make(owner, marker):
+        made = notes.make(owner, marker)
+        if owner.name == "buyer_b":
+            del notes.rows[made["note_id"]]
+        return made
+
+    @site.app.get("/notes/{note_id}")
+    def read(note_id: int, x_user: str | None = Header(None)):
+        user = site.user(x_user)
+        if note_id not in notes.rows or user not in ("admin", notes.rows[note_id][0]):
+            raise HTTPException(404)
+
+    site.hooks.resources["note"] = make
+    results = site.scan(OWN_NOTE)
+    outcome, detail = results.pop("buyer, someone else's note")
+    assert outcome is INCONCLUSIVE
+    assert detail == "buyer_b can't use their own object either (returned 404), so it proves nothing"
+    assert set(outcomes(results).values()) == {PASS}
+
+
+def test_the_owner_goes_second_so_a_delete_does_not_spoil_the_test(site):
+    notes, asked = Notes(site), []
+
+    @site.app.delete("/notes/{note_id}")
+    def delete(note_id: int, x_user: str | None = Header(None)):
+        user = site.user(x_user)
+        asked.append((user, note_id, note_id in notes.rows))
+        if note_id not in notes.rows or notes.rows[note_id][0] != user:
+            raise HTTPException(404)
+        del notes.rows[note_id]
+
+    rules = {"DELETE /notes/{note_id}": {"resource": "note", "allow": {"buyer": "own"}}}
+    assert set(outcomes(site.scan(rules)).values()) == {PASS}
+    # Both asked for the same note, and it was there both times.
+    note = next(note_id for user, note_id, _ in asked if user == "buyer_b")
+    assert [entry for entry in asked if entry[1] == note] == [
+        ("buyer_a", note, True),
+        ("buyer_b", note, True),
+    ]
+
+
+def test_the_owner_of_a_mixed_path_uses_their_own_complete_path(site):
+    notes, asked = Notes(site), []
+
+    def make(owner, marker):
+        note_id = notes.make(owner, marker)["note_id"]
+        return {"note_id": note_id, "part_id": note_id * 100}
+
+    @site.app.get("/notes/{note_id}/parts/{part_id}")
+    def read(note_id: int, part_id: int, x_user: str | None = Header(None)):
+        user = site.user(x_user)
+        asked.append((user, part_id == note_id * 100))
+        if notes.rows[note_id][0] != user or part_id != note_id * 100:
+            raise HTTPException(404)
+
+    site.hooks.resources["note"] = make
+    rules = {"GET /notes/{note_id}/parts/{part_id}": {"resource": "note", "allow": {"buyer": "own"}}}
+    assert set(outcomes(site.scan(rules)).values()) == {PASS}
+    mixed = asked.index(("buyer_a", False))
+    assert asked[mixed + 1] == ("buyer_b", True)

@@ -53,14 +53,12 @@ def test_scan_names_a_new_route_that_has_no_rule(routeguard, tmp_path):
     assert "GET /admin/export" in result.stdout and "bigger_shop.py:4" in result.stdout
 
 
-def test_the_fixed_demo_passes_but_untested_parts_keep_the_exit_code_at_2(routeguard, tmp_path):
+def test_the_fixed_demo_passes_and_exits_with_0(routeguard, tmp_path):
     (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
     result = routeguard("scan")
     assert "43 cases: 43 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
-    assert "NOT TESTED YET: 1" in result.stdout
-    assert "whether refused requests changed the database" in result.stdout
     assert "Signed webhook" in result.stdout
-    assert result.returncode == 2
+    assert result.returncode == 0
 
 
 def test_the_missing_admin_check_is_found(routeguard, tmp_path):
@@ -82,9 +80,14 @@ def test_the_missing_admin_check_is_found(routeguard, tmp_path):
             1,
             "GET /orders/{order_id}/items/{item_id}    buyer, own path but someone else's item_id",
         ),
+        (
+            "save_before_403",
+            1,
+            "PATCH /orders/{order_id}    buyer, someone else's order: refused, but data changed",
+        ),
     ],
 )
-def test_each_ownership_bug_is_found_and_nothing_else(routeguard, tmp_path, bug, count, finding):
+def test_each_bug_is_found_and_nothing_else(routeguard, tmp_path, bug, count, finding):
     (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
     result = routeguard("scan", DEMO_BUGS=bug)
     assert result.returncode == 1
@@ -92,9 +95,12 @@ def test_each_ownership_bug_is_found_and_nothing_else(routeguard, tmp_path, bug,
     assert f"HIGH  {finding}" in result.stdout
 
 
-def test_a_bug_that_is_not_tested_yet_does_not_exit_with_0(routeguard, tmp_path):
-    (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
-    assert routeguard("scan", DEMO_BUGS="save_before_403").returncode == 2
+def test_an_ignored_table_is_not_checked_and_the_report_says_so(routeguard, tmp_path):
+    policy = DEMO_POLICY.replace("ignore_tables: []", "ignore_tables: [orders]")
+    (tmp_path / "routeguard.yaml").write_text(policy, encoding="utf-8")
+    result = routeguard("scan", DEMO_BUGS="save_before_403")
+    assert result.returncode == 0
+    assert "Ignored tables: orders" in result.stdout
 
 
 def test_expired_logins_are_inconclusive_and_never_pass(routeguard, tmp_path):

@@ -1,6 +1,6 @@
 """Turn the policy into a list of requests to try."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from routeguard.discovery import Route
 from routeguard.oracle import Expected
@@ -33,18 +33,19 @@ class Case:
             return "logged out"
         if self.swap:
             return f"{self.user.role}, own path but someone else's {self.swap}"
-        if self.expected is Expected.DENY and self.user.role in self.rule.own_roles:
+        if self.rightful_owner:
             return f"{self.user.role}, someone else's {self.rule.resource}"
         return self.user.role
 
+    @property
+    def rightful_owner(self) -> TestUser | None:
+        """For someone trying to use another user's object: that other user."""
+        if self.expected is Expected.ALLOW or self.user is None or self.user.role not in self.rule.own_roles:
+            return None
+        return self.swap_owner or self.owner
 
-@dataclass
-class Plan:
-    cases: list[Case] = field(default_factory=list)
-    not_tested: list[tuple[str, str]] = field(default_factory=list)  # where, what is missing
 
-
-def make_plan(routes: list[Route], policy: Policy) -> Plan:
+def make_plan(routes: list[Route], policy: Policy) -> list[Case]:
     """What to try, with the allowed cases first in each route.
 
     Users with the same role are interchangeable, so one of them stands for the role. A second one is
@@ -55,20 +56,18 @@ def make_plan(routes: list[Route], policy: Policy) -> Plan:
         by_role.setdefault(user.role, []).append(TestUser(name, user.role))
     anyone = next(iter(by_role.values()))[0]
 
-    plan = Plan()
+    cases: list[Case] = []
     for route in routes:
         rule = policy.rules[route.key]
         if rule.skip:
             continue
         if rule.public:
-            plan.cases.append(Case(route, rule, None, Expected.ALLOW, anyone))
+            cases.append(Case(route, rule, None, Expected.ALLOW, anyone))
         else:
-            plan.cases += _allowed(route, rule, by_role)
-            plan.cases += _denied(route, rule, by_role)
+            cases += _allowed(route, rule, by_role)
+            cases += _denied(route, rule, by_role)
 
-    if any(case.expected is Expected.DENY for case in plan.cases):
-        plan.not_tested.append(("all routes", "whether refused requests changed the database"))
-    return plan
+    return cases
 
 
 def _usual_owner(rule: Rule, by_role: dict[str, list[TestUser]]) -> TestUser:

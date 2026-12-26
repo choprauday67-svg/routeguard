@@ -13,11 +13,11 @@ FINDINGS = {
 }
 
 
-def exit_code(results: list[Result], not_tested: list[tuple[str, str]]) -> int:
+def exit_code(results: list[Result]) -> int:
     """0 only if something was tested, everything passed and nothing was left out."""
     if any(result.outcome.is_finding for result in results):
         return 1
-    if not results or not_tested or any(result.outcome is not Outcome.PASS for result in results):
+    if not results or any(result.outcome is not Outcome.PASS for result in results):
         return 2
     return 0
 
@@ -25,7 +25,6 @@ def exit_code(results: list[Result], not_tested: list[tuple[str, str]]) -> int:
 def results_text(
     results: list[Result],
     not_applicable: list[Case],
-    not_tested: list[tuple[str, str]],
     blocked_hosts: list[str],
     ignored_tables: list[str],
 ) -> str:
@@ -46,9 +45,6 @@ def results_text(
     if unclear:
         lines.append(f"INCONCLUSIVE: {len(unclear)}")
         lines += [f"  {r.case.route.key}    {r.case.who}: {r.detail}" for r in unclear]
-    if not_tested:
-        lines.append(f"NOT TESTED YET: {len(not_tested)}")
-        lines += [f"  {key}    {what}" for key, what in not_tested]
     if not_applicable:
         lines.append(f"Does not apply: {len(not_applicable)}")
         lines += [

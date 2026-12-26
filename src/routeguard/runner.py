@@ -12,6 +12,7 @@ import httpx
 from asgi_lifespan import LifespanManager
 from fastapi import FastAPI
 
+from routeguard.dbstate import Database, DatabaseUnreadable, changed_tables
 from routeguard.discovery import PARAMETER
 from routeguard.errors import RouteGuardError
 from routeguard.hooks import HookFailed, Hooks, call
@@ -26,13 +27,15 @@ REQUEST_SECONDS = 10
 
 @dataclass(frozen=True)
 class Reply:
-    """What came back. `problem` is set instead when there is no response to judge."""
+    """What came back, and what it did. `problem` says why there is no response to judge."""
 
     status: int | None = None
     redirects_to_login: bool = False
     body: str = ""
     leaked: tuple[TestObject, ...] = ()
+    changed: tuple[str, ...] = ()  # tables, looked at only for requests that must be refused
     problem: str | None = None
+    owner_problem: str | None = None  # why the refusal proves nothing about someone else's object
 
     @property
     def response_class(self) -> ResponseClass:
@@ -55,7 +58,12 @@ class Result:
 
 
 async def run_cases(
-    app: FastAPI, hooks: Hooks, policy: Policy, cases: list[Case], seconds: float = REQUEST_SECONDS
+    app: FastAPI,
+    hooks: Hooks,
+    policy: Policy,
+    database: Database,
+    cases: list[Case],
+    seconds: float = REQUEST_SECONDS,
 ) -> tuple[list[Result], list[Case]]:
     """Start the app, try every case, and shut the app down. Also returns the cases that did not apply."""
     manager = LifespanManager(app, startup_timeout=60, shutdown_timeout=60)
@@ -64,21 +72,23 @@ async def run_cases(
     except Exception as exc:
         raise RouteGuardError(f"The app failed to start: {describe_error(exc)}") from None
     try:
-        runner = _Runner(manager.app, hooks, policy, seconds)
+        runner = _Runner(manager.app, hooks, policy, database, seconds)
         return await runner.run(cases), runner.not_applicable
     finally:
         await manager.__aexit__(None, None, None)
 
 
 class _Runner:
-    def __init__(self, app: Any, hooks: Hooks, policy: Policy, seconds: float):
-        self.app, self.hooks, self.policy, self.seconds = app, hooks, policy, seconds
+    def __init__(self, app: Any, hooks: Hooks, policy: Policy, database: Database, seconds: float):
+        self.app, self.hooks, self.policy = app, hooks, policy
+        self.database, self.seconds = database, seconds
         self.logins: dict[str, dict[str, str]] = {}
         self.objects: list[TestObject] = []  # everything created since the last reset
         self.not_applicable: list[Case] = []
 
     async def run(self, cases: list[Case]) -> list[Result]:
         await self._reset()
+        await self.database.find_tables()
         by_route: dict[str, list[Case]] = defaultdict(list)
         for case in cases:
             by_route[case.route.key].append(case)
@@ -94,7 +104,8 @@ class _Runner:
                 self.not_applicable.append(case)
                 continue
             replies.append((case, reply))
-            if case.expected is Expected.DENY and reply.response_class is ResponseClass.EXECUTED:
+            executed = reply.response_class is ResponseClass.EXECUTED
+            if case.expected is Expected.DENY and (executed or reply.changed):
                 await self._reset()  # something happened that should not have
 
         # A case that failed is not in here, so an allowed case can never vouch for itself.
@@ -106,15 +117,13 @@ class _Runner:
         return [self._judge(case, reply, control_ok, list_problem) for case, reply in replies]
 
     def _judge(self, case: Case, reply: Reply, control_ok: bool, list_problem: str | None) -> Result:
-        if reply.problem:
-            return Result(case, Outcome.INCONCLUSIVE, reply.problem)
-        # Whether the database changed is not looked at until Phase 4. The report says so.
-        outcome = decide(case.expected, reply.response_class, db_changed=False, control_ok=control_ok)
+        outcome = decide(case.expected, reply.response_class, bool(reply.changed), control_ok)
         if reply.leaked:
-            names = ", ".join(sorted({thing.owner.name for thing in reply.leaked}))
-            return Result(case, with_leak(outcome), f"returned {reply.status} with data of {names}")
+            outcome = with_leak(outcome)
         if outcome is Outcome.PASS and list_problem and _is_own_list(case):
             return Result(case, Outcome.INCONCLUSIVE, list_problem)
+        if outcome is Outcome.PASS and reply.owner_problem:
+            return Result(case, Outcome.INCONCLUSIVE, reply.owner_problem)
         return Result(case, outcome, _detail(reply, outcome))
 
     async def _fill_list(self, cases: list[Case]) -> tuple[list[TestObject], str | None]:
@@ -139,26 +148,73 @@ class _Runner:
         self.objects.clear()
 
     async def _try(self, case: Case) -> Reply:
-        """Send one case, with a fresh test object. After a 401, make sure the login is not simply dead."""
+        """Send one case, with a fresh test object."""
         try:
-            path = await self._path(case)
-            body = None
-            if case.rule.body:
-                # A visitor sends the body an allowed user would, so that only the login is different.
-                hook = self.hooks.bodies[case.rule.body]
-                body = await call(f'body "{case.rule.body}"', hook, case.user or case.owner)
-
-            headers = await self._login(case.user) if case.user else {}
-            reply = await self._send(case.route.method, path, headers, body)
-            if case.user and reply.refuses_login and not await self._works(headers):
-                del self.logins[case.user.name]
-                headers = await self._login(case.user)
-                reply = await self._send(case.route.method, path, headers, body)
-                if reply.refuses_login and not await self._works(headers):
-                    return Reply(problem=f"the login for {case.user.name} keeps expiring")
-            return self._search(case, reply, path, body)
+            path, owners_path = await self._paths(case)
+            # A visitor sends the body an allowed user would, so that only the login is different.
+            body = await self._body(case, case.user or case.owner)
+            reply = await self._send_as(case.user, case, path, body)
+            reply = self._search(case, reply, path, body)
+            refused = reply.response_class in (ResponseClass.BLOCKED, ResponseClass.NOT_FOUND)
+            if case.rightful_owner and refused and not reply.changed:
+                return replace(reply, owner_problem=await self._owner_problem(case, owners_path))
+            return reply
         except HookFailed as exc:
             return Reply(problem=str(exc))
+
+    async def _owner_problem(self, case: Case, path: str) -> str | None:
+        """After a refusal, let the rightful owner use the same object. If they can't, was it ever there?
+
+        The owner goes second. Going first, they would delete the object on a DELETE route, and the
+        other user would then get a 404 for the wrong reason.
+        """
+        owner = case.rightful_owner
+        try:
+            allowed = replace(case, user=owner, expected=Expected.ALLOW)
+            reply = await self._send_as(owner, allowed, path, await self._body(case, owner))
+        except HookFailed as exc:
+            return str(exc)
+        if reply.response_class is ResponseClass.EXECUTED:
+            return None
+        said = reply.problem or f"returned {reply.status}"
+        return f"{owner.name} can't use their own object either ({said}), so it proves nothing"
+
+    async def _body(self, case: Case, user: TestUser) -> Any:
+        name = case.rule.body
+        return await call(f'body "{name}"', self.hooks.bodies[name], user) if name else None
+
+    async def _send_as(self, user: TestUser | None, case: Case, path: str, body: Any) -> Reply:
+        """Log in and send. After a 401, make sure the login is not simply dead."""
+        headers = await self._login(user) if user else {}
+        reply = await self._send_watched(case, path, headers, body)
+        if user and reply.refuses_login and not await self._works(headers):
+            del self.logins[user.name]
+            headers = await self._login(user)
+            first, reply = reply, await self._send_watched(case, path, headers, body)
+            reply = replace(reply, changed=tuple(sorted({*first.changed, *reply.changed})))
+            if reply.refuses_login and not await self._works(headers):
+                return replace(reply, problem=f"the login for {user.name} keeps expiring")
+        return reply
+
+    async def _send_watched(self, case: Case, path: str, headers: dict[str, str], body: Any) -> Reply:
+        """Send, and look for changes in the database if the request must be refused.
+
+        Everything that may write by itself, such as logging in or a hook, has to happen before this.
+        """
+        if case.expected is Expected.ALLOW:
+            return await self._send(case.route.method, path, headers, body)
+        try:
+            before = await self.database.fingerprint()
+        except DatabaseUnreadable as exc:
+            return Reply(problem=f"the database could not be checked: {exc}")
+        reply = await self._send(case.route.method, path, headers, body)
+        try:
+            after = await self.database.fingerprint()
+        except DatabaseUnreadable as exc:
+            if reply.response_class is ResponseClass.EXECUTED:
+                return reply  # a finding already, with or without the database
+            return replace(reply, problem=f"the database could not be checked: {exc}")
+        return replace(reply, changed=tuple(changed_tables(before, after)))
 
     def _search(self, case: Case, reply: Reply, path: str, sent_body: Any) -> Reply:
         """Look for other people's data in the response, unless this user may see everything here."""
@@ -183,22 +239,19 @@ class _Runner:
         method, _, path = self.policy.auth_probe.partition(" ")
         return (await self._send(method, path, headers)).response_class is ResponseClass.EXECUTED
 
-    async def _path(self, case: Case) -> str:
-        """The route's path with real ids in it."""
+    async def _paths(self, case: Case) -> tuple[str, str]:
+        """The path to try, and the one its rightful owner may use. They differ only if a value is swapped."""
         wanted = case.route.parameters
         if not wanted:
-            return case.route.path
+            return case.route.path, case.route.path
         values = await self._make(case.rule.resource, case.owner, wanted)
-        if case.swap:
-            others = await self._make(case.rule.resource, case.swap_owner, wanted)
-            if str(others[case.swap]) == str(values[case.swap]):
-                raise DoesNotApply
-            values = values | {case.swap: others[case.swap]}
-
-        def fill(match: re.Match[str]) -> str:
-            return quote(str(values[match[1]]), safe="/" if match[2] == "path" else "")
-
-        return PARAMETER.sub(fill, case.route.path)
+        if not case.swap:
+            return _fill(case.route.path, values), _fill(case.route.path, values)
+        others = await self._make(case.rule.resource, case.swap_owner, wanted)
+        if str(others[case.swap]) == str(values[case.swap]):
+            raise DoesNotApply
+        mixed = values | {case.swap: others[case.swap]}
+        return _fill(case.route.path, mixed), _fill(case.route.path, others)
 
     async def _make(self, name: str, owner: TestUser, wanted: list[str] | None = None) -> dict[str, Any]:
         """Create a test object and remember its marker."""
@@ -228,6 +281,13 @@ class _Runner:
         return Reply(response.status_code, to_login, response.text)
 
 
+def _fill(path: str, values: dict[str, Any]) -> str:
+    def value(match: re.Match[str]) -> str:
+        return quote(str(values[match[1]]), safe="/" if match[2] == "path" else "")
+
+    return PARAMETER.sub(value, path)
+
+
 def _is_own_list(case: Case) -> bool:
     """Whether this case asks for a list that must hold only the user's own objects."""
     return bool(
@@ -248,8 +308,15 @@ def _unseen(listed: list[TestObject], replies: list[tuple[Case, Reply]]) -> str 
 
 
 def _detail(reply: Reply, outcome: Outcome) -> str:
-    if outcome is not Outcome.INCONCLUSIVE:
-        return f"returned {reply.status}"
-    if reply.response_class is ResponseClass.UNCLEAR:
-        return f"returned {reply.status}, which proves nothing about permissions"
-    return f"returned {reply.status}, but no other allowed user succeeded here, so it proves nothing"
+    said = reply.problem or f"returned {reply.status}"
+    if outcome is Outcome.INCONCLUSIVE:
+        if reply.problem:
+            return said
+        if reply.response_class is ResponseClass.UNCLEAR:
+            return f"{said}, which proves nothing about permissions"
+        return f"{said}, but no other allowed user succeeded here, so it proves nothing"
+    if reply.leaked:
+        said += f" with data of {', '.join(sorted({thing.owner.name for thing in reply.leaked}))}"
+    if reply.changed:
+        said += f", changed {', '.join(reply.changed)}"
+    return said
