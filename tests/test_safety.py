@@ -1,0 +1,104 @@
+import sys
+
+import pytest
+
+from routeguard.errors import RouteGuardError
+from routeguard.safety import import_app, unsafe_reason, use_test_database
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://user:pw@localhost/shop_test",
+        "postgresql+psycopg://user:pw@127.0.0.1:5432/TEST_shop",
+        "postgresql://user:pw@[::1]/test",
+        "postgresql://user:pw@localhost/test?sslmode=disable",
+        "sqlite:///shop_test.db",
+        "sqlite:///C:/work/shop_test.db",
+        "sqlite:////home/me/shop_test.db",
+    ],
+)
+def test_local_test_databases_are_accepted(url):
+    assert unsafe_reason(url) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://user:pw@db.example.com/shop_test",
+        "postgresql://user:pw@localhost.example.com/test",
+        "postgresql://user:pw@localhost,db.example.com/test",
+        "postgresql://user:pw@localhost/shop",
+        "postgresql://localhost/test?host=db.example.com",
+        "postgresql://localhost/test?hostaddr=203.0.113.5",
+        "postgresql://localhost/test?dbname=production",
+        "postgresql://localhost/test?service=production",
+        "postgresql:///test",
+        "sqlite:///shop.db",
+        "sqlite:///C:/test/shop.db",
+        "sqlite://///server/share/test.db",
+        "sqlite:///file:test.db?uri=true",
+        "sqlite://",
+        "sqlite:///:memory:",
+        "not a url",
+        "",
+    ],
+)
+def test_everything_else_is_refused(url):
+    assert unsafe_reason(url)
+
+
+def test_an_unsafe_url_is_refused_without_being_shown(monkeypatch):
+    monkeypatch.setenv("TEST_URL", "postgresql://admin:s3cret@db.example.com/test")
+    monkeypatch.setenv("DATABASE_URL", "unchanged")
+    with pytest.raises(RouteGuardError) as error:
+        use_test_database("TEST_URL", ["DATABASE_URL"])
+    assert "TEST_URL" in str(error.value)
+    assert "s3cret" not in str(error.value) and "example.com" not in str(error.value)
+    assert sys.modules["os"].environ["DATABASE_URL"] == "unchanged"
+
+
+def test_a_missing_url_is_refused(monkeypatch):
+    monkeypatch.delenv("TEST_URL", raising=False)
+    with pytest.raises(RouteGuardError, match="TEST_URL is not set"):
+        use_test_database("TEST_URL", ["DATABASE_URL"])
+
+
+@pytest.fixture
+def module(tmp_path, monkeypatch):
+    """Write a module that can be imported under a name used only once."""
+
+    def write(name: str, text: str) -> None:
+        (tmp_path / f"{name}.py").write_text(text, encoding="utf-8")
+        monkeypatch.syspath_prepend(tmp_path)
+
+    return write
+
+
+def test_the_app_sees_the_test_database_while_it_is_imported(module, monkeypatch):
+    # Like a .env file: it only fills in what is not set yet.
+    module(
+        "app_with_env_file",
+        "import os\nfrom fastapi import FastAPI\n"
+        "os.environ.setdefault('SHOP_DB', 'postgresql://prod.example.com/shop')\n"
+        "app = FastAPI(title=os.environ['SHOP_DB'])\n",
+    )
+    monkeypatch.setenv("SHOP_DB", "")  # so that monkeypatch restores it afterwards
+    monkeypatch.setenv("TEST_URL", "sqlite:///shop_test.db")
+    use_test_database("TEST_URL", ["SHOP_DB"])
+    assert import_app("app_with_env_file:app").title == "sqlite:///shop_test.db"
+
+
+def test_an_import_error_does_not_show_the_message(module):
+    module("app_that_fails", "raise ValueError('password is s3cret')\n")
+    with pytest.raises(RouteGuardError) as error:
+        import_app("app_that_fails:app")
+    assert "ValueError" in str(error.value) and "app_that_fails.py:1" in str(error.value)
+    assert "s3cret" not in str(error.value)
+
+
+def test_something_that_is_not_an_app_is_refused(module):
+    module("app_is_text", "app = 'hello'\n")
+    for path in ("app_is_text:app", "app_is_text:missing", "app_is_text"):
+        with pytest.raises(RouteGuardError):
+            import_app(path)
