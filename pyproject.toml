@@ -18,14 +18,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# fastapi is for the demo app and the tests. At run time the target app brings its own.
-dev = ["fastapi", "pytest", "ruff"]
+# fastapi and pyjwt are for the demo app and the tests. At run time the target app brings its own FastAPI.
+dev = ["fastapi", "pyjwt", "pytest", "ruff"]
+
+[project.scripts]
+routeguard = "routeguard.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # so tests can import demo/
 
 [tool.ruff]
 line-length = 110
@@ -34,3 +38,6 @@ extend-exclude = ["*.md"]  # never reformat the spec
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends"]
