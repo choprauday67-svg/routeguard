@@ -5,6 +5,7 @@ Exit codes: 0 all passed, 1 at least one finding, 2 configuration error, missing
 
 import asyncio
 import functools
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -171,6 +172,8 @@ def _ready(config: Path) -> Iterator[_Ready]:
     test_url = use_test_database(policy.database.url_env, policy.database.app_env)
     with no_outside_network() as blocked_hosts:
         target = import_app(policy.app)
+        # An app that logs everything would otherwise log each of our requests and bury the report.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
         routes = discover_routes(target)
         _stop_if_incomplete(routes, policy)
         hooks = load_hooks(Path(policy.hooks), policy)
