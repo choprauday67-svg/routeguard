@@ -195,7 +195,7 @@ routeguard init myapp.main:app --app-env DATABASE_URL
 Meaning of `allow`:
 
 - `any`: this role may use the route on any object.
-- `own`: only on objects that user owns.
+- `own`: only on objects that user owns. The policy must have at least two test users with that role, so that there is a "someone else". On a `list_of` route it needs a `resource` hook with the same name.
 - A role not listed is denied. A logged-out visitor is always denied unless `public: true`.
 
 `deny_status` exists because not every guard refuses with 403. An ownership guard may raise 404 so that IDs can't be probed; it needs `deny_status: [404]`. Never list 401 for a guard that only checks login: removing it leaves no user to hand back.
@@ -280,13 +280,26 @@ This is the heart of the project. Uday must be able to explain every row.
 | deny | UNCLEAR | **yes** | FINDING: data changed (high severity) |
 | any other combination | | | INCONCLUSIVE |
 
+Step 3 can turn a PASS, an over-restricted finding or an INCONCLUSIVE into a data-leaked finding.
+
 The allowed case is called the control. When judging an allowed case, the control is a *different* allowed case on the same route.
 
 ### Step 3: check for leaked data
 
-Each test object gets a random marker such as `rg_7f3a_buyer_b`. If a response to Buyer A contains Buyer B's marker and Buyer A has no `any` access, it is a FINDING, even with status 200. This catches list and search routes that forget to filter.
+Each test object gets a random marker such as `rg_7f3a9c21d04be856`, stored in one of its text fields. RouteGuard remembers in memory who owns it. The marker doesn't contain the owner's name, because a name could be escaped in JSON or HTML and then be missed.
 
-For `list_of` routes, the owner's own marker must appear. If it doesn't, the result is INCONCLUSIVE because the list may simply be empty or paginated.
+Every response is searched, whatever its status. If it contains the marker of an object that belongs to someone else, and the user has no `any` access to the route, it is a FINDING: data leaked (high severity). Two exceptions:
+
+- A marker that was part of the request doesn't count. The app only repeated what it was sent.
+- Public routes are not searched, since everyone may see them.
+
+**Someone else's object.** For each `own` role, a second user of that role creates an object and the first one tries to use it. The policy denies this.
+
+**Mixed paths.** If a path has several parameters, such as `/orders/{order_id}/items/{item_id}`, also try the user's own values with one *later* value swapped for the other user's. This finds routes that check only the parent. Swapping the first value is not tried: an app that then returns the user's own item has leaked nothing. If both users have the same value, the case does not apply, and the report says so.
+
+**Lists.** For `list_of` routes with an `own` role, both users get an object and both ask for the list. Each must see their own marker and not the other's. If either can't see their own, both results are INCONCLUSIVE: the list may be empty or paginated, or the object may never have been created.
+
+**Limits, to be stated in the README:** object IDs sent in a body or query string are not swapped; markers inside compressed files such as PDF and Excel are not seen; and a leak of fields that don't hold the marker is not noticed.
 
 ### Exit codes
 
@@ -593,7 +606,8 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 
 ### Phase 3: Ownership and leaked data (week 3)
 
-- Build markers, `own` rules against another user's object, and `list_of` checks.
+- Build markers, `own` rules against another user's object, mixed paths, and `list_of` checks.
+- Keep exit code 2 until Phase 4, by listing "whether refused requests changed the database" as not tested. Otherwise a shop with the "returns 403 after saving" bug would exit with 0.
 - **[UDAY WRITES]** `find_foreign_markers(body, user, objects)`
 - **Done when:** three demo bugs are found: opening another buyer's order, an unfiltered list, and a nested item route that checks only the parent.
 - **Be able to explain:** what IDOR/BOLA is; why random IDs don't fix it; why the allowed case matters.
