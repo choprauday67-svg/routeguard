@@ -133,7 +133,8 @@ routeguard/
 ```yaml
 app: "myapp.main:app"
 hooks: "routeguard_hooks.py"
-auth_probe: "GET /auth/me"        # any route that works for every logged-in user
+auth_probe: "GET /auth/me"        # any route that works for every logged-in user; no {parameters}
+login_page: "/login"              # optional; only for apps that redirect to a login page
 
 users:
   admin:      { role: admin }
@@ -213,7 +214,7 @@ from routeguard import hooks
 
 @hooks.login
 def login_as(user):
-    """Return headers (or cookies) for this test user."""
+    """Return request headers for this test user. For a cookie: {"Cookie": "name=value"}."""
     token = create_access_token(user_id=TEST_IDS[user.name], role=user.role)
     return {"Authorization": f"Bearer {token}"}
 
@@ -230,7 +231,14 @@ def new_order(user):
 @hooks.reset
 def reset_database():
     """Return the test database to a clean state with the test users."""
+
+@hooks.database_url
+def database_url():
+    """The URL the app is really using, read from the app itself."""
+    return str(engine.url)
 ```
+
+`login`, `reset` and `database_url` are required. Hooks may be `async`, except `database_url`. A route with `{parameters}` needs a `resource`, because RouteGuard can't guess their values.
 
 Returning a dictionary of path parameters means nested routes such as `/orders/{order_id}/items/{item_id}` work without extra features.
 
@@ -244,7 +252,7 @@ Only the body of `login_as` changes:
 
 Never use a "skip login" header in the target app. It is a backdoor if it ever reaches production.
 
-**Expiry handling:** if a request returns 401, call `auth_probe` with the same login. If the probe also fails, the login is dead: log in again and retry once. If it still fails, the case is INCONCLUSIVE, never PASS.
+**Expiry handling:** every new login is tried on `auth_probe` before it is used, so a broken login can't make denied cases look blocked. After that, if a request returns 401 or redirects to `login_page`, call `auth_probe` with the same login. If the probe also fails, the login is dead: log in again and retry once. If it still fails, the case is INCONCLUSIVE, never PASS.
 
 ## 5. The verdict logic
 
@@ -256,9 +264,9 @@ This is the heart of the project. Uday must be able to explain every row.
 |---|---|
 | 2xx | EXECUTED |
 | 401, 403 | BLOCKED |
-| 404 | BLOCKED, only if the object is known to exist (the allowed case succeeded) |
-| 3xx | BLOCKED if it redirects to the configured login page, otherwise UNCLEAR |
-| 400, 405, 409, 422, 429, 5xx | UNCLEAR |
+| 404 | NOT_FOUND. Step 2 treats it as BLOCKED if an allowed user succeeded on the same route, so the object is known to exist, and as UNCLEAR otherwise |
+| 3xx | BLOCKED if it redirects to `login_page` from the policy file, otherwise UNCLEAR |
+| anything else, such as 400, 405, 409, 422, 429, 5xx | UNCLEAR |
 
 ### Step 2: compare with the policy
 
@@ -271,6 +279,8 @@ This is the heart of the project. Uday must be able to explain every row.
 | deny | BLOCKED | **yes** | FINDING: blocked but data changed (high severity) |
 | deny | UNCLEAR | **yes** | FINDING: data changed (high severity) |
 | any other combination | | | INCONCLUSIVE |
+
+The allowed case is called the control. When judging an allowed case, the control is a *different* allowed case on the same route.
 
 ### Step 3: check for leaked data
 
@@ -318,7 +328,9 @@ The app's own suite chooses its own database, often in-memory SQLite, and may se
 
 Limit: a driver used without SQLAlchemy, such as a separate `psycopg` pool, is not seen by this event. The environment variables set in the first step are the protection there.
 
-While running, block outgoing Python socket connections to anything except the local machine, so a test can't send a Gmail message or call Gemini. Database drivers written in C bypass this block, which is why the database checks above exist separately. External services should also be stubbed in the hook file.
+While running, block outgoing Python socket connections to anything except the local machine, so a test can't send a Gmail message or call Gemini. Block both `socket.connect` and the Windows event loop's own `sock_connect`: async connections on Windows never reach the first one. The block starts before the app is imported, and the report lists what was blocked. Database drivers written in C bypass this block, which is why the database checks above exist separately. External services should also be stubbed in the hook file.
+
+Every request has a time limit enforced with `asyncio.wait_for`. `httpx`'s own timeout has no effect on `ASGITransport`, so an endless response would hang the scan. A request that runs out of time is INCONCLUSIVE.
 
 ## 8. Break-it mode
 
@@ -572,14 +584,16 @@ Estimated at 12-15 hours a week: about 7-8 weeks. This is a rough guess; the ERP
 ### Phase 2: Users, runner and role checks (week 2)
 
 - Build hooks, login handling, `planner.py`, `runner.py`, `oracle.py`, the rest of `safety.py` (check the database the app really uses, block outside connections) and the terminal report.
+- Build the `resource` hooks and let an owner open their own object. Without a test object, `DELETE /expenses/{expense_id}` can't be checked at all.
+- List what later phases still have to test, and exit with 2 while anything is left: other people's objects and list contents. Say in every report that database changes are not checked until Phase 4.
 - Run startup and shutdown with `asgi-lifespan`. Use `ASGITransport(app, raise_app_exceptions=False)` so a crash becomes a 500 rather than stopping the scan.
 - **[UDAY WRITES]** `classify(response)` and `decide(expected, response_class, db_changed, control_ok)`
-- **Done when:** the fixed demo passes, the "missing admin check" bug is found, an expired login gives INCONCLUSIVE, and a non-test database is refused.
+- **Done when:** every Phase 2 case on the fixed demo passes, the "missing admin check" bug is found, an expired login gives INCONCLUSIVE, and a non-test database is refused.
 - **Be able to explain:** 401 versus 403; why 422 isn't a pass; what a JWT contains and how it is verified.
 
 ### Phase 3: Ownership and leaked data (week 3)
 
-- Build resource hooks, markers, `own` rules and `list_of` checks.
+- Build markers, `own` rules against another user's object, and `list_of` checks.
 - **[UDAY WRITES]** `find_foreign_markers(body, user, objects)`
 - **Done when:** three demo bugs are found: opening another buyer's order, an unfiltered list, and a nested item route that checks only the parent.
 - **Be able to explain:** what IDOR/BOLA is; why random IDs don't fix it; why the allowed case matters.
