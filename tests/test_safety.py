@@ -10,6 +10,7 @@ from routeguard.safety import (
     check_app_database,
     import_app,
     no_outside_network,
+    unsafe_connection_reason,
     unsafe_reason,
     use_test_database,
 )
@@ -187,3 +188,22 @@ def test_a_different_database_is_refused(app, test):
     with pytest.raises(RouteGuardError, match="different database") as error:
         check_app_database(app, test)
     assert "s3cret" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("backend", "arguments", "options", "safe"),
+    [
+        ("sqlite", [":memory:"], {}, True),
+        ("sqlite", ["shop.db"], {}, True),
+        ("sqlite", ["//server/shop.db"], {}, False),
+        ("postgresql", [], {"host": "localhost", "dbname": "shop_test"}, True),
+        ("postgresql", [], {"host": "127.0.0.1", "database": "test"}, True),
+        ("postgresql", [], {"host": "localhost", "dbname": "shop"}, False),
+        ("postgresql", [], {"host": "db.example.com", "dbname": "test"}, False),
+        ("postgresql", [], {"host": "localhost,db.example.com", "dbname": "test"}, False),
+        ("postgresql", [], {"host": "localhost", "hostaddr": "203.0.113.7", "dbname": "test"}, False),
+        ("postgresql", [], {"dbname": "test"}, False),
+    ],
+)
+def test_connections_of_a_test_suite(backend, arguments, options, safe):
+    assert (unsafe_connection_reason(backend, arguments, options) is None) == safe

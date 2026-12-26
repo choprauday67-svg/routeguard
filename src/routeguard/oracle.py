@@ -67,6 +67,14 @@ def decide(expected: Expected, response: ResponseClass, db_changed: bool, contro
     return Outcome.INCONCLUSIVE
 
 
+FINDINGS = {
+    Outcome.ACCESS_ALLOWED: ("HIGH", "access allowed"),
+    Outcome.DATA_CHANGED: ("HIGH", "refused, but data changed"),
+    Outcome.DATA_LEAKED: ("HIGH", "someone else's data shown"),
+    Outcome.OVER_RESTRICTED: ("LOW", "an allowed user is blocked"),
+}
+
+
 def with_leak(outcome: Outcome) -> Outcome:
     """The outcome when the response also shows someone else's data. Findings at least as bad stay."""
     if outcome in (Outcome.ACCESS_ALLOWED, Outcome.DATA_CHANGED):

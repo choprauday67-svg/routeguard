@@ -4,6 +4,8 @@ import asyncio
 import json
 import re
 from collections import defaultdict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
@@ -57,36 +59,35 @@ class Result:
     detail: str
 
 
-async def run_cases(
-    app: FastAPI,
-    hooks: Hooks,
-    policy: Policy,
-    database: Database,
-    cases: list[Case],
-    seconds: float = REQUEST_SECONDS,
-) -> tuple[list[Result], list[Case]]:
-    """Start the app, try every case, and shut the app down. Also returns the cases that did not apply."""
+@asynccontextmanager
+async def started(
+    app: FastAPI, hooks: Hooks, policy: Policy, database: Database, seconds: float = REQUEST_SECONDS
+) -> AsyncIterator["Runner"]:
+    """Start the app, and shut it down at the end."""
     manager = LifespanManager(app, startup_timeout=60, shutdown_timeout=60)
     try:
         await manager.__aenter__()
     except Exception as exc:
         raise RouteGuardError(f"The app failed to start: {describe_error(exc)}") from None
     try:
-        runner = _Runner(manager.app, hooks, policy, database, seconds)
-        return await runner.run(cases), runner.not_applicable
+        yield Runner(manager.app, hooks, policy, database, seconds)
     finally:
         await manager.__aexit__(None, None, None)
 
 
-class _Runner:
+class Runner:
+    """Tries cases on an app that is running. Can be used several times."""
+
     def __init__(self, app: Any, hooks: Hooks, policy: Policy, database: Database, seconds: float):
         self.app, self.hooks, self.policy = app, hooks, policy
         self.database, self.seconds = database, seconds
         self.logins: dict[str, dict[str, str]] = {}
         self.objects: list[TestObject] = []  # everything created since the last reset
-        self.not_applicable: list[Case] = []
+        self.not_applicable: list[Case] = []  # cases that would only repeat another one
 
     async def run(self, cases: list[Case]) -> list[Result]:
+        """Reset the database and try every case."""
+        self.not_applicable = []
         await self._reset()
         await self.database.find_tables()
         by_route: dict[str, list[Case]] = defaultdict(list)
@@ -120,7 +121,7 @@ class _Runner:
         outcome = decide(case.expected, reply.response_class, bool(reply.changed), control_ok)
         if reply.leaked:
             outcome = with_leak(outcome)
-        if outcome is Outcome.PASS and list_problem and _is_own_list(case):
+        if outcome is Outcome.PASS and list_problem and case.is_own_list:
             return Result(case, Outcome.INCONCLUSIVE, list_problem)
         if outcome is Outcome.PASS and reply.owner_problem:
             return Result(case, Outcome.INCONCLUSIVE, reply.owner_problem)
@@ -128,7 +129,7 @@ class _Runner:
 
     async def _fill_list(self, cases: list[Case]) -> tuple[list[TestObject], str | None]:
         """Before a list route, give each of its owners something to see. A reset keeps lists short."""
-        owners = [case.user for case in cases if _is_own_list(case)]
+        owners = [case.user for case in cases if case.is_own_list]
         if not owners:
             return [], None
         await self._reset()
@@ -288,19 +289,9 @@ def _fill(path: str, values: dict[str, Any]) -> str:
     return PARAMETER.sub(value, path)
 
 
-def _is_own_list(case: Case) -> bool:
-    """Whether this case asks for a list that must hold only the user's own objects."""
-    return bool(
-        case.rule.list_of
-        and case.expected is Expected.ALLOW
-        and case.user is not None
-        and case.user.role in case.rule.own_roles
-    )
-
-
 def _unseen(listed: list[TestObject], replies: list[tuple[Case, Reply]]) -> str | None:
     """Every owner must see their own object. If one can't, not seeing other people's proves nothing."""
-    bodies = {case.user: reply.body for case, reply in replies if _is_own_list(case)}
+    bodies = {case.user: reply.body for case, reply in replies if case.is_own_list}
     for thing in listed:
         if thing.marker not in bodies[thing.owner]:
             return f"{thing.owner.name} can't see their own object in the list, so it proves nothing"

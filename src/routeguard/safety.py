@@ -90,6 +90,38 @@ def _place(url: str) -> tuple[Any, ...]:
     return backend, parsed.port or USUAL_PORTS.get(backend), parsed.database  # the host is this computer
 
 
+def unsafe_connection_reason(backend: str, arguments: Any, options: dict[str, Any]) -> str | None:
+    """Like unsafe_reason, but for a connection that SQLAlchemy is about to make.
+
+    A test suite chooses its own database, so any local SQLite file is fine, and so is one in memory.
+    """
+    if backend == "sqlite":
+        name = str(arguments[0]) if arguments else ""
+        return "it is a file on another computer" if name.startswith(("//", "\\\\")) else None
+    hosts = [options[name] for name in ("host", "hostaddr") if options.get(name)]
+    if not hosts or any(str(host).lower() not in LOCAL_HOSTS for host in hosts):
+        return "its host is not this computer"
+    if "test" not in _database_name(options).lower():
+        return "its database name does not contain 'test'"
+    return None
+
+
+def describe_connection(backend: str, arguments: Any, options: dict[str, Any]) -> str:
+    """A short name for the report, without user or password."""
+    if backend != "sqlite":
+        return f"{backend} {_database_name(options)}"
+    name = str(arguments[0]) if arguments else ""
+    return (
+        "sqlite in memory"
+        if name in ("", ":memory:") or "mode=memory" in name
+        else f"sqlite {Path(name).name}"
+    )
+
+
+def _database_name(options: dict[str, Any]) -> str:
+    return str(options.get("dbname") or options.get("database") or options.get("db") or "")
+
+
 class OutsideConnection(OSError):
     """Raised instead of connecting to another computer."""
 
