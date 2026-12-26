@@ -1,0 +1,10 @@
+Raw output with route names is kept privately, because it describes a real business.
+
+date: 2026-12-26 20:55:19
+command: routeguard scan
+routeguard: commit cd0029e
+python 3.11.9, fastapi 0.165.2, sqlalchemy 2.0.59, postgres 17
+exit code: 0, 28 seconds
+Skipped: 1
+446 cases: 446 passed, 0 findings, 0 inconclusive
+PARTIAL: 100% verified, test strength unknown
