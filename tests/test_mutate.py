@@ -17,6 +17,7 @@ from routeguard.mutate import (
     find_checks,
     judge_removal,
     pytest_arguments,
+    refusals_on_route,
     remove_with_own_cases,
 )
 from routeguard.planner import make_plan
@@ -375,6 +376,19 @@ def site_guard(x_user: str | None = Header(None), user=Depends(who)):
     if user != "clerk":
         raise HTTPException(403)
     return user
+
+
+def test_only_checks_on_the_same_route_can_mask_a_removal():
+    app = FastAPI()
+    app.get("/both", dependencies=[Depends(plain), Depends(hidden)])(lambda: "ok")
+    app.get("/one", dependencies=[Depends(plain)])(lambda: "ok")
+    checks = find_checks(discover_routes(app), [guard("plain"), guard("hidden", deny_status=[404])])
+    answers = {(c.route.path, c.guard.call.split(":")[1]): refusals_on_route(c, checks) for c in checks}
+    assert answers == {
+        ("/both", "plain"): [403, 404],
+        ("/both", "hidden"): [403, 404],
+        ("/one", "plain"): [403],
+    }
 
 
 def test_own_cases_catch_mask_and_report_errors():

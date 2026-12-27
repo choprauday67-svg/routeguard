@@ -57,6 +57,7 @@ def judge_removal(
     """What removing one check showed.
 
     There is one final status for each request that only got through because the check was gone.
+    `deny_status` holds the statuses with which any check on this route refuses.
     """
     if problem:
         return Removal(Verdict.ERROR, problem)
@@ -112,6 +113,13 @@ def find_checks(routes: list[Route], guards: list[Guard]) -> list[Check]:
                 nth = counts[guard.call] = counts.get(guard.call, -1) + 1
                 checks.append(Check(route, guard, nth, dependency))
     return checks
+
+
+def refusals_on_route(check: Check, checks: list[Check]) -> list[int]:
+    """How the checks on this route refuse: when one is gone, another may answer with a status of its own."""
+    return sorted(
+        {s for other in checks if other.route.key == check.route.key for s in other.guard.deny_status}
+    )
 
 
 def _loaded(import_path: str) -> Any:
@@ -371,7 +379,7 @@ async def remove_with_own_cases(
                 after = await runner.run(cases)
             failed = len(after) != len(before) or any(r.outcome is not Outcome.PASS for r in after)
             statuses = tap.final_statuses
-        removals.append((check, judge_removal(problem, failed, statuses, check.guard.deny_status)))
+        removals.append((check, judge_removal(problem, failed, statuses, refusals_on_route(check, checks))))
     return removals
 
 
@@ -469,7 +477,7 @@ def remove_with_suite(
                 problem = "a forbidden user was sent here in the first run, but not in this one"
         elif check.key in watched.replaced:
             problem = "the test suite replaces this check with its own"
-        removals.append((check, judge_removal(problem, failed, statuses, check.guard.deny_status)))
+        removals.append((check, judge_removal(problem, failed, statuses, refusals_on_route(check, checks))))
     return watched, removals
 
 
