@@ -1,0 +1,116 @@
+{
+  "name": "routeguard",
+  "displayName": "RouteGuard",
+  "description": "Shows which permission checks are missing or untested in your FastAPI app.",
+  "version": "0.0.1",
+  "publisher": "routeguard",
+  "private": true,
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Testing",
+    "Linters"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/routeguard.yaml"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "A scan runs the project's own code."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "routeguard.scan",
+        "title": "Scan",
+        "category": "RouteGuard",
+        "icon": "$(play)"
+      },
+      {
+        "command": "routeguard.fullCheck",
+        "title": "Full check (scan and mutate)",
+        "category": "RouteGuard",
+        "icon": "$(run-all)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "routeguard",
+          "title": "RouteGuard",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "routeguard": [
+        {
+          "id": "routeguard.fixNext",
+          "name": "Fix next",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "routeguard.fixNext",
+        "contents": "Nothing to list.\n[Scan](command:routeguard.scan)\n[Full check](command:routeguard.fullCheck)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "routeguard.scan",
+          "when": "view == routeguard.fixNext",
+          "group": "navigation@1"
+        },
+        {
+          "command": "routeguard.fullCheck",
+          "when": "view == routeguard.fixNext",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "RouteGuard",
+      "properties": {
+        "routeguard.python": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "The Python that has both your app and RouteGuard installed. Relative paths start at the workspace folder, such as .venv/bin/python or .venv/Scripts/python.exe."
+        },
+        "routeguard.folder": {
+          "type": "string",
+          "default": "",
+          "description": "The folder to run RouteGuard in, inside the workspace. Empty means the workspace folder itself."
+        },
+        "routeguard.policy": {
+          "type": "string",
+          "default": "routeguard.yaml",
+          "description": "The policy file, relative to the folder RouteGuard runs in."
+        },
+        "routeguard.testCommand": {
+          "type": "string",
+          "default": "pytest tests/",
+          "description": "How the full check runs your app's own tests. It must start with pytest."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "npm run build && node --test out/test/report.test.js out/test/view.test.js out/test/runner.test.js",
+    "test:vscode": "npm run build && node --test out/test/vscode.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "^1.100.0",
+    "typescript": "^7.1.2"
+  }
+}
