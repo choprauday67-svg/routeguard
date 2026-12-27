@@ -25,6 +25,8 @@ jobs:
       - run: ruff check .
       - run: ruff format --check src tests
       - run: pytest -q
+        env:
+          TERM: dumb # no colour codes in the output that the tests read
 
   demo:
     # Fails as soon as a permission check in the demo shop is missing.
