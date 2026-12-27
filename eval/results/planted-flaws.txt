@@ -1,0 +1,29 @@
+No.  App           Type                 Own tests   RouteGuard     Scanner   Score withheld
+01   erp           role removed         yes         yes            no        yes
+02   erp           role removed         no          yes            no        yes
+03   erp           role removed         no          yes            no        yes
+04   erp           role removed         no          yes            no        yes
+05   erp           role removed         no          yes            no        yes
+06   erp           wrong role           no          yes            no        yes
+07   erp           wrong role           no          yes            no        yes
+08   erp           wrong role           no          yes            no        yes
+09   erp           ownership removed    no          yes            yes       yes
+10   erp           ownership removed    no          yes            no        yes
+11   erp           ownership removed    no          yes            no        yes
+12   erp           list unfiltered      yes         yes            no        yes
+13   erp           changed before 403   no          yes            no        yes
+14   erp           changed before 403   no          yes            no        yes
+15   erp           login removed        yes         yes            yes       yes
+16   erp           login removed        no          yes            yes       yes
+17   procuregraph  ownership removed    no          no             no        already
+18   procuregraph  ownership removed    no          yes            no        already
+19   procuregraph  list unfiltered      yes         yes            no        already
+20   procuregraph  list unfiltered      yes         yes            no        already
+
+Caught: tests 5 of 20, routeguard 19 of 20, scanner 3 of 20
+Caught by RouteGuard and score withheld: 16 of 16 where the clean version is not withheld already
+New inconclusive cases in RouteGuard: 0
+Seconds for all flaws: tests 218, routeguard 580, scanner 1498
+Not as predicted: 18
+Clean erp: tests 0 of 85 failed, RouteGuard 0 findings, scanner 0 findings; tests 21s, routeguard 92s, scanner 90s
+Clean procuregraph: tests 0 of 145 failed, RouteGuard 2 findings, scanner 0 findings; tests 27s, routeguard 18s, scanner 170s
