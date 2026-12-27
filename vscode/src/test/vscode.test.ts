@@ -16,7 +16,8 @@ import type * as Vscode from "vscode";
 import type { Shown } from "../extension";
 
 const ROOT = path.resolve(__dirname, "..", "..", "..");
-const ID = "routeguard.routeguard";
+const { publisher, name, version } = require(path.join(ROOT, "vscode", "package.json"));
+const ID = `${publisher}.${name}`;
 const WINDOWS = process.platform === "win32";
 
 // --- Inside VS Code ---
@@ -160,7 +161,7 @@ async function openVscode(isTrusted: boolean): Promise<string> {
 
   // Installed like any extension. One that is loaded for development is switched on even in an untrusted workspace,
   // so an empty extension takes that place, which VS Code needs in order to run tests.
-  const installed = path.join(base, "extensions", `${ID}-0.0.1`);
+  const installed = path.join(base, "extensions", `${ID}-${version}`);
   for (const part of ["package.json", "media", "out"]) {
     cpSync(path.join(ROOT, "vscode", part), path.join(installed, part), { recursive: true });
   }
