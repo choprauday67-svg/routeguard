@@ -42,7 +42,7 @@ Web dashboard, browser extension, AI features, other frameworks, GraphQL, SSRF, 
 6. Never point the tool at a live site or production database. Never print or commit secrets.
 7. Never add a login bypass to a target app.
 8. If this spec conflicts with what the code actually does, stop and say so. Do not work around it silently.
-9. Keep dependencies to: `httpx`, `pyyaml`, `pydantic`, `typer`, `rich`, `sqlalchemy`, `asgi-lifespan`. Development: `pytest`, `ruff`, `fastapi` and `PyJWT` (for the demo app and the tests). At run time RouteGuard uses the FastAPI already installed with the target app and never installs or upgrades it. The extension uses TypeScript and the VS Code API only. Ask before adding more.
+9. Keep dependencies to: `httpx`, `pyyaml`, `pydantic`, `typer`, `rich`, `sqlalchemy`, `asgi-lifespan`. Development: `pytest`, `ruff`, `fastapi` and `PyJWT` (for the demo app and the tests). At run time RouteGuard uses the FastAPI already installed with the target app and never installs or upgrades it. The extension uses TypeScript and the VS Code API only (development packages: `typescript`, `@types/vscode`, `@types/node`; none are shipped). Ask before adding more.
 10. Small commits, one idea each.
 
 ## 3. Architecture
@@ -93,6 +93,7 @@ routeguard/
   pyproject.toml
   ROUTEGUARD_SPEC.md
   src/routeguard/
+    __main__.py       # `python -m routeguard`, used by the extension
     cli.py            # init, scan, mutate
     discovery.py      # list every route
     policy.py         # YAML models and validation
@@ -560,10 +561,10 @@ A thin TypeScript display for `report.json`. It holds no security logic and calc
 ### How it works
 
 - The CLI writes `.routeguard/report.json`. The extension watches that file, so results from a terminal run appear too.
-- Commands start the CLI with an argument list and never through a shell string, using the Python interpreter chosen in settings.
+- Commands start the CLI with an argument list and never through a shell string, using the Python interpreter chosen in settings: `python -m routeguard ...`.
 - It never scans on save: scans change the test database and `mutate` is slow.
 - It is disabled in untrusted workspaces, because scanning runs the project's code.
-- If a route's source file is newer than the report, results are marked "out of date".
+- If any Python file in the app folder, or the policy file, is newer than the report, results are marked "out of date". Looking only at the files of listed routes would not be enough: a clean report lists none, so it would never go out of date.
 
 ### `report.json` contract
 
@@ -574,6 +575,7 @@ A thin TypeScript display for `report.json`. It holds no security logic and calc
   "state": "scored",
   "score": 61,
   "limited_by": "test_strength",
+  "open_holes": 0,
   "verified": { "passed": 188, "total": 200 },
   "test_strength": { "caught": 43, "missed": 27, "masked": 6, "errors": 0 },
   "skipped": [{ "route": "POST /webhooks/payment", "reason": "Signed webhook" }],
@@ -590,7 +592,7 @@ A thin TypeScript display for `report.json`. It holds no security logic and calc
 }
 ```
 
-`state` is one of `scored`, `not_safe`, `incomplete`, `partial`, `no_score`. `score` is `null` unless the state is `scored`. `scan` writes the file too, with the state `partial`. Each command deletes the old file first, so that a crash can't leave an outdated result behind. Never put tokens, request bodies or database contents in this file, and add `.routeguard/` to `.gitignore`.
+`state` is one of `scored`, `not_safe`, `incomplete`, `partial`, `no_score`. `score` is `null` unless the state is `scored`. `open_holes` is the number after `NOT SAFE`; the extension can't count it from `items`, because two findings can be one hole. It is `null` when nothing was tested. `scan` writes the file too, with the state `partial`. Each command deletes the old file first, so that a crash can't leave an outdated result behind. Never put tokens, request bodies or database contents in this file, and add `.routeguard/` to `.gitignore`.
 
 File and line come from the route's endpoint function through Python's `inspect` module, after `inspect.unwrap`.
 
