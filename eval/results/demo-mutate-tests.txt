@@ -1,0 +1,30 @@
+The demo shop. Full paths are shortened; nothing else is changed.
+
+date: 2026-12-27 12:45:44
+routeguard: commit aada517
+command: routeguard mutate --tests "pytest demo/tests" --config demo/routeguard.yaml
+exit code: 1
+
+Skipped: 1
+  POST /webhooks/payment    Signed webhook, not role based
+48 cases: 48 passed, 0 findings, 0 inconclusive
+Watching the test suite with every check in place
+Removing 1 of 3: GET /expenses
+Removing 2 of 3: GET /expenses/{expense_id}
+Removing 3 of 3: DELETE /expenses/{expense_id}
+Databases used by the tests: sqlite shop_test.db
+REMOVED CHECKS: 6 (1 caught, 4 missed, 1 masked, 0 error)
+  MISSED  POST /orders    demo.auth:require_role: no test sends a forbidden user here
+  MISSED  PATCH /orders/{order_id}    demo.auth:require_role: no test sends a forbidden user here
+  MISSED  GET /expenses    demo.auth:require_role: a test sends a forbidden user but doesn't check the result
+  MISSED  POST /expenses    demo.auth:require_role: no test sends a forbidden user here
+  MASKED  GET /expenses/{expense_id}    demo.auth:require_role: a second check still refused
+  CAUGHT  DELETE /expenses/{expense_id}    demo.auth:require_role: a test failed
+Protected, but without a check that can be removed: 4
+  GET /auth/me
+  GET /orders
+  GET /orders/{order_id}
+  GET /orders/{order_id}/items/{item_id}
+ACCESS SCORE   20 / 100     limited by: test strength
+  Verified        24 of 24 boundaries   100%
+  Test strength   1 of 5 removals   20%
