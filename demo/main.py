@@ -179,7 +179,7 @@ def order_routes(bugs: Collection[Bug]) -> APIRouter:
 
 def expense_routes(bugs: Collection[Bug]) -> APIRouter:
     router = APIRouter(prefix="/expenses")
-    delete_guard = current_user if Bug.MISSING_ADMIN_CHECK in bugs else require_admin
+    delete_guard = current_user  # broken on purpose: anyone logged in can delete an expense
 
     @router.get("", dependencies=[Depends(require_staff)])
     def list_expenses(session: DB) -> list[dict[str, Any]]:
