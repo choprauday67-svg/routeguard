@@ -57,12 +57,13 @@ export function activate(context: vscode.ExtensionContext): Shown | undefined {
   let latest = 0;
   let lastRun: { from: number; to: number } | undefined;
 
-  async function refresh(): Promise<void> {
+  let newest: Promise<void> = Promise.resolve();
+
+  /** Ends when the newest result is shown. A slower, older answer never replaces a newer one. */
+  function refresh(): Promise<void> {
     const turn = ++latest;
-    const result = await load();
-    if (turn === latest) {
-      show(result); // a slower, older answer must not replace a newer one
-    }
+    newest = load().then((result) => (turn === latest ? show(result) : newest));
+    return newest;
   }
 
   async function load(): Promise<Result> {
