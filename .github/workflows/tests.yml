@@ -1,0 +1,57 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        fastapi: ["0.115.6", "0.165.2", "0.168.5"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[dev]" "fastapi==${{ matrix.fastapi }}"
+      - run: ruff check .
+      - run: ruff format --check src tests
+      - run: pytest -q
+
+  demo:
+    # Fails as soon as a permission check in the demo shop is missing.
+    runs-on: ubuntu-latest
+    env:
+      ROUTEGUARD_DB_URL: sqlite:///demo_test.db
+      DEMO_DB_URL: sqlite:///demo_test.db
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[dev]"
+      - run: routeguard scan --config demo/routeguard.yaml
+
+  extension:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm test
