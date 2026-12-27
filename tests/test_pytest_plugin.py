@@ -50,6 +50,10 @@ def create_app():
     def hidden(user=Depends(owner)):
         return user
 
+    @app.get("/both")
+    def both(user=Depends(need("admin")), _=Depends(owner)):
+        return user
+
     @app.get("/crash")
     def crash(user=Depends(need("admin"))):
         return {"admin": 1}[user]
@@ -93,7 +97,7 @@ def suite(tmp_path, monkeypatch, request):
         checks = checks_to_remove(discover_routes(import_app(f"{module}:app")), guards)
         steps = []
         watched, removals = remove_with_suite(list(arguments), checks, guards, steps.append)
-        remove.watched, remove.steps = watched, steps
+        remove.watched, remove.steps, remove.removals = watched, steps, removals
         return {check.route.path: (removal.verdict.value, removal.reason) for check, removal in removals}
 
     remove.write, remove.guards, remove.module = write, guards, module
@@ -107,12 +111,25 @@ def test_every_verdict_in_an_app_factory(suite):
         def test_hidden(): assert get("/hidden", "bob") == 404
         def test_crash(): assert get("/crash", "bob") == 403
     """)
+    del results["/both"]  # has two checks, see the next test
     assert {path: verdict for path, (verdict, _) in results.items()} == {
         "/one": "caught",
         "/two": "masked",
         "/hidden": "caught",
         "/crash": "error",
     }
+
+
+def test_a_second_check_that_refuses_with_its_own_status_masks_the_first(suite):
+    """Without the role check, the owner check on the same route still answers 404."""
+    suite("""
+        def test_both(): assert get("/both", "bob") in (403, 404)
+        def test_hidden(): get("/hidden", "bob")
+    """)
+    verdicts = {(c.route.path, c.guard.call.split(":")[1]): r.verdict.value for c, r in suite.removals}
+    assert verdicts["/both", "need"] == "masked"
+    assert verdicts["/both", "owner"] == "missed"  # never reached: the role check comes first
+    assert verdicts["/hidden", "owner"] == "missed"
 
 
 def test_both_kinds_of_missed_and_no_needless_runs(suite):
