@@ -1,0 +1,14 @@
+The demo shop. Full paths are shortened; nothing else is changed.
+
+date: 2026-12-27 12:45:42
+routeguard: commit aada517
+command: DEMO_BUGS=save_before_403 routeguard scan --config demo/routeguard.yaml
+exit code: 1
+
+Skipped: 1
+  POST /webhooks/payment    Signed webhook, not role based
+FINDINGS: 1
+  HIGH  PATCH /orders/{order_id}    buyer, someone else's order: refused, but data changed (returned 403, changed orders)
+        demo/main.py:153
+48 cases: 47 passed, 1 findings, 0 inconclusive
+NOT SAFE: 1 open hole
