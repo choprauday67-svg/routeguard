@@ -158,6 +158,7 @@ def report_data(
         "state": score.state,
         "score": score.value,
         "limited_by": score.limited_by,
+        "open_holes": boundaries.open_holes if boundaries else None,
         "verified": {"passed": boundaries.passed, "total": boundaries.total} if boundaries else None,
         "test_strength": {
             "caught": counts[Verdict.CAUGHT],
