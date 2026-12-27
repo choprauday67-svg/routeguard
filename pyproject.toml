@@ -4,8 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "routeguard"
-version = "0.0.1"
-description = "Access-control testing for FastAPI apps"
+version = "0.1.0"
+description = "Finds missing permission checks in FastAPI apps, and permission checks that no test would miss"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Uday Chopra" }]
+keywords = ["fastapi", "access-control", "authorization", "security", "testing", "mutation-testing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Framework :: FastAPI",
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+]
 requires-python = ">=3.11"
 dependencies = [
     "asgi-lifespan",
@@ -20,6 +36,10 @@ dependencies = [
 [project.optional-dependencies]
 # fastapi and pyjwt are for the demo app and the tests. At run time the target app brings its own FastAPI.
 dev = ["fastapi", "pyjwt", "pytest", "ruff"]
+
+[project.urls]
+Homepage = "https://github.com/choprauday67-svg/routeguard"
+Issues = "https://github.com/choprauday67-svg/routeguard/issues"
 
 [project.scripts]
 routeguard = "routeguard.cli:app"

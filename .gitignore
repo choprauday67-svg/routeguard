@@ -11,6 +11,7 @@ dist/
 # VS Code extension
 vscode/node_modules/
 vscode/out/
+*.vsix
 
 # Secrets
 .env

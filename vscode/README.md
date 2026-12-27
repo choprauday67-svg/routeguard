@@ -9,6 +9,16 @@ Shows RouteGuard's results next to your code. It displays `.routeguard/report.js
 
 Results of a run in a terminal appear too.
 
+## Install
+
+Download the `.vsix` file from the [releases](https://github.com/choprauday67-svg/routeguard/releases), then run:
+
+```
+code --install-extension routeguard-0.1.0.vsix
+```
+
+RouteGuard itself must be installed in your app's Python environment too.
+
 ## Settings
 
 | Setting | Meaning |

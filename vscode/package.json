@@ -2,9 +2,10 @@
   "name": "routeguard",
   "displayName": "RouteGuard",
   "description": "Shows which permission checks are missing or untested in your FastAPI app.",
-  "version": "0.0.1",
-  "publisher": "routeguard",
-  "private": true,
+  "version": "0.1.0",
+  "publisher": "choprauday67-svg",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/choprauday67-svg/routeguard.git", "directory": "vscode" },
   "engines": {
     "vscode": "^1.100.0"
   },
@@ -104,6 +105,7 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run build",
     "build": "tsc -p .",
     "test": "npm run build && node --test out/test/report.test.js out/test/view.test.js out/test/runner.test.js",
     "test:vscode": "npm run build && node --test out/test/vscode.test.js"
