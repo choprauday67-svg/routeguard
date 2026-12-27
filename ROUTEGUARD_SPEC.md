@@ -111,8 +111,8 @@ routeguard/
   demo/               # small shop app with switchable bugs
   tests/
   eval/
-    flaws/            # one patch file per planted flaw
-    results/          # saved raw outputs
+    planted-flaws.md  # the benchmark: 20 planted flaws
+    results/          # versions and counts; raw outputs of private apps stay private
 ```
 
 ### Design decisions, and why
@@ -717,33 +717,3 @@ For each flaw, run on a fresh copy:
 Publish the misses. They make the result believable and are good interview material.
 
 **A fairness note to include:** the same person built the tool and planted the flaws, so the numbers show what it handles, not how it would do on every app.
-
-## 13. Resume text
-
-Fill in the brackets only from saved results. Remove any line whose work isn't finished.
-
-> **RouteGuard: Access-Control Testing for FastAPI** | Python, FastAPI, httpx, SQLAlchemy, PostgreSQL, pytest, GitHub Actions
-> - Built a CLI that tests every API route across user roles and object owners, detecting broken access control, leaked records and blocked requests that still change data
-> - Designed a mutation mode that removes permission checks one at a time; showed that an ERP's existing [N]-test suite missed [X] of [Y] removals
-> - Defined an access score based on verified permission boundaries and test strength, and showed it inside VS Code through a TypeScript extension
-> - Evaluated on [N] planted flaws in a [R]-route ERP, catching [X] against [Z] for the existing tests, with [F] false alarms
-
-While building, write it as "Building ..." with no numbers.
-
-## 14. Prompts to use with Claude
-
-**Start:**
-
-> Read ROUTEGUARD_SPEC.md fully. Tell me in simple words what we are building, list anything unclear or risky, then propose the plan for Phase 0 only. Don't write code until I say go.
-
-**Each phase:**
-
-> Start Phase N from ROUTEGUARD_SPEC.md. First explain the design simply and list the files. For functions marked [UDAY WRITES], give me the signature and failing tests and let me try first. When finished, run the "Done when" checks, show me the real output, and stop.
-
-**Before moving on:**
-
-> Ask me the "Be able to explain" questions for this phase one at a time. Be strict, correct my mistakes, and don't start the next phase until I can answer them.
-
-**If something breaks:**
-
-> Explain the cause before changing anything. Don't weaken a test or change a verdict rule just to make it pass.
