@@ -297,6 +297,8 @@ Every response is searched, whatever its status. If it contains the marker of an
 
 **Someone else's object.** For each `own` role, a second user of that role creates an object and the first one tries to use it. The policy denies this.
 
+**A role that may never use the route.** If the rule mentions owners, such a role is tried twice: with someone else's object and with one of its own. With someone else's, an ownership check may refuse first and hide that nothing checks the role. If the hook can't create an object for that role, the case is INCONCLUSIVE.
+
 **Mixed paths.** If a path has several parameters, such as `/orders/{order_id}/items/{item_id}`, also try the user's own values with one *later* value swapped for the other user's. This finds routes that check only the parent. Swapping the first value is not tried: an app that then returns the user's own item has leaked nothing. If both users have the same value, the case does not apply, and the report says so.
 
 **Lists.** For `list_of` routes with an `own` role, both users get an object and both ask for the list. Each must see their own marker and not the other's. If either can't see their own, both results are INCONCLUSIVE: the list may be empty or paginated, or the object may never have been created.
@@ -406,10 +408,10 @@ Decide in this order, for one removed check:
 1. The run could not be judged, or a request that was let through ended with a 5xx: **ERROR**. A crash doesn't show whether a test would notice the missing check.
 2. A test that passed before now fails: **CAUGHT**, but only if the wrapper swallowed a denial. Otherwise something else made the test fail: **ERROR**.
 3. The wrapper never swallowed a denial: **MISSED**, "no test sends a forbidden user here".
-4. It did, and every such request still ended with 401, 403 or one of the guard's `deny_status` values: **MASKED**.
+4. It did, and every such request still ended with 401, 403 or one of the `deny_status` values of the guards on that route: **MASKED**.
 5. Otherwise, at least one forbidden request got past the check and no test noticed: **MISSED**, "a test sends a forbidden user but doesn't check the result".
 
-Rules 4 and 5 use the final status recorded by the plugin, because passing tests alone can't tell them apart. If a guard's `deny_status` includes 404, a final 404 may only mean the object doesn't exist. Report it as MASKED and say so in the reason.
+Rules 4 and 5 use the final status recorded by the plugin, because passing tests alone can't tell them apart. If the `deny_status` of a guard on the route includes 404, a final 404 may only mean the object doesn't exist. Report it as MASKED and say so in the reason.
 
 Record whether the wrapper actually swallowed a denial. If it never fired, no test tried that route as a forbidden user. In `--tests` mode that is a MISSED with the reason "no test sends a forbidden user here".
 

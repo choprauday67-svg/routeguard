@@ -311,9 +311,10 @@ def test_an_app_that_does_not_start_is_an_error(site):
 
 
 class Notes:
-    """Notes with an owner, stored in a dictionary."""
+    """Notes with an owner, stored in a dictionary. Clerks can't own any, unless a test says so."""
 
-    def __init__(self, site):
+    def __init__(self, site, owning_roles=("buyer",)):
+        self.owning_roles = owning_roles
         self.rows: dict[int, tuple[str, str]] = {}
         self.next_id = 0  # never starts again, so ids are not reused after a reset
         site.hooks.resources["note"] = self.make
@@ -321,12 +322,25 @@ class Notes:
 
     def make(self, owner, marker):
         self.next_id += 1
-        self.rows[self.next_id] = (owner.name, marker)
+        self.rows[self.next_id] = (owner.name if owner.role in self.owning_roles else "nobody", marker)
         return {"note_id": self.next_id}
 
 
 OWN_NOTE = {"GET /notes/{note_id}": {"resource": "note", "allow": {"admin": "any", "buyer": "own"}}}
 OWN_LIST = {"GET /notes": {"list_of": "note", "allow": {"admin": "any", "buyer": "own"}}}
+
+
+def test_a_missing_role_check_is_found_although_an_ownership_check_refuses_first(site):
+    notes = Notes(site, owning_roles=("buyer", "clerk"))
+
+    @site.app.get("/notes/{note_id}")
+    def read(note_id: int, x_user: str | None = Header(None)):
+        if site.user(x_user) not in ("admin", notes.rows[note_id][0]):
+            raise HTTPException(404)
+
+    results = outcomes(site.scan(OWN_NOTE))
+    assert results.pop("clerk, their own note") is Outcome.ACCESS_ALLOWED
+    assert set(results.values()) == {PASS}  # the clerk is also refused someone else's note
 
 
 def test_a_refusal_that_shows_the_object_is_a_leak(site):
@@ -346,6 +360,7 @@ def test_a_refusal_that_shows_the_object_is_a_leak(site):
         "buyer": PASS,
         "buyer, someone else's note": Outcome.DATA_LEAKED,
         "clerk": Outcome.DATA_LEAKED,
+        "clerk, their own note": PASS,
         "logged out": PASS,
     }
     assert results["clerk"][1] == "returned 403 with data of buyer_a"
@@ -356,7 +371,7 @@ def test_repeating_the_request_is_not_a_leak(site):
     owners = {}
 
     def make(owner, marker):
-        owners[marker] = owner.name
+        owners[marker] = owner.name if owner.role == "buyer" else "nobody"
         return {"note_id": marker}
 
     @site.app.get("/notes/{note_id}")

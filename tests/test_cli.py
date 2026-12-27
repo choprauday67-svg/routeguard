@@ -64,14 +64,14 @@ def test_an_app_that_logs_everything_does_not_bury_the_report(routeguard, tmp_pa
 
     result = routeguard("scan")
 
-    assert "47 passed" in result.stdout, result.stderr
+    assert "48 passed" in result.stdout, result.stderr
     assert "HTTP Request" not in result.stdout + result.stderr
 
 
 def test_the_fixed_demo_passes_and_exits_with_0(routeguard, tmp_path):
     (tmp_path / "routeguard.yaml").write_text(DEMO_POLICY, encoding="utf-8")
     result = routeguard("scan")
-    assert "47 cases: 47 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
+    assert "48 cases: 48 passed, 0 findings, 0 inconclusive" in result.stdout, result.stderr
     assert "Signed webhook" in result.stdout
     assert result.returncode == 0
 
@@ -130,7 +130,7 @@ def test_expired_logins_are_inconclusive_and_never_pass(routeguard, tmp_path):
     result = routeguard("scan")
     assert result.returncode == 2
     # Only the two public routes work without a login.
-    assert "47 cases: 2 passed, 0 findings, 45 inconclusive" in result.stdout
+    assert "48 cases: 2 passed, 0 findings, 46 inconclusive" in result.stdout
     assert "the login for admin does not work on GET /auth/me" in result.stdout
 
 
