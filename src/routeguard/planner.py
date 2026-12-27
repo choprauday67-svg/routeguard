@@ -35,6 +35,8 @@ class Case:
             return f"{self.user.role}, own path but someone else's {self.swap}"
         if self.rightful_owner:
             return f"{self.user.role}, someone else's {self.rule.resource}"
+        if self.rule.own_roles and self.user == self.owner and self.user.role not in self.rule.allow:
+            return f"{self.user.role}, their own {self.rule.resource}"
         return self.user.role
 
     @property
@@ -107,5 +109,9 @@ def _denied(route: Route, rule: Rule, by_role: dict[str, list[TestUser]]) -> lis
             for name in route.parameters[1:]:
                 cases.append(Case(route, rule, user, Expected.DENY, user, swap=name, swap_owner=other))
     owner = _usual_owner(rule, by_role)
-    strangers = [users[0] for role, users in by_role.items() if role not in rule.allow]
-    return cases + [Case(route, rule, user, Expected.DENY, owner) for user in [*strangers, None]]
+    for user in (users[0] for role, users in by_role.items() if role not in rule.allow):
+        cases.append(Case(route, rule, user, Expected.DENY, owner))
+        if rule.resource and rule.own_roles:
+            # An ownership check may refuse first and hide that nothing checks the role.
+            cases.append(Case(route, rule, user, Expected.DENY, user))
+    return [*cases, Case(route, rule, None, Expected.DENY, owner)]
